@@ -1,0 +1,448 @@
+#include "lio/ESKF.h"
+
+using namespace BASIC;
+
+namespace LI2Sup{
+
+namespace {
+constexpr scalar kGravityRadialVariance = 1e-8f;
+
+M3 GravityRadialProjector(const V3& gravity) {
+  const V3 direction = gravity.normalized();
+  return direction * direction.transpose();
+}
+
+M18 ProjectGravityCovariance(const M18& covariance, const V3& gravity) {
+  const M3 radial = GravityRadialProjector(gravity);
+  M18 projection = M18::Identity();
+  projection.bottomRightCorner<3, 3>() -= radial;
+  M18 projected = projection * covariance * projection.transpose();
+  // The radial variance keeps the information-form solve invertible.
+  projected.bottomRightCorner<3, 3>() += kGravityRadialVariance * radial;
+  return 0.5f * (projected + projected.transpose());
+}
+}  // namespace
+
+
+/// [1] SEfB: P195：（7.37a） P203: (7.76a) (7.77a)  P220: Table 7-2 
+/// [2] VSLAM14: P71: (4.26)  P73: (4.32)
+/// [3] Proportional Derivative (PD) Control on the Euclidean Group.  A_matrix
+/// [1] = [2] <===> [3]
+
+static inline M3d RightJacobianSO3(const V3& ang_vel, const scalar& dt) {
+  const V3d w = ang_vel.template cast<double>();
+  const double dt_d = static_cast<double>(dt);
+  M3d Jr = M3d::Identity();
+  if (!w.allFinite() || !std::isfinite(dt_d)) {
+    return Jr;
+  }
+  const V3d phi = w * dt_d;
+  const double theta = phi.norm();
+  if (!std::isfinite(theta)) {
+    return Jr;
+  }
+  M3d K;
+  K << 0.0,     -phi.z(),  phi.y(),
+       phi.z(),  0.0,     -phi.x(),
+      -phi.y(),  phi.x(),  0.0;
+
+  const M3d K2 = K * K;
+  double A, B;
+  // J_r(phi) = I - A * phi^ + B * phi^2
+  // A = (1 - cos(theta)) / theta^2
+  // B = (theta - sin(theta)) / theta^3
+  if (theta < 1e-6) {  // Taylor expansion to avoid small angle numerical reduction
+    const double theta2 = theta * theta;
+    const double theta4 = theta2 * theta2;
+    A = 0.5 - theta2 / 24.0 + theta4 / 720.0;
+    B = 1.0 / 6.0 - theta2 / 120.0 + theta4 / 5040.0;
+  } else {
+    const double theta2 = theta * theta;
+    const double theta3 = theta2 * theta;
+    A = (1.0 - std::cos(theta)) / theta2;
+    B = (theta - std::sin(theta)) / theta3;
+  }
+  Jr = M3d::Identity() - A * K + B * K2;
+  return Jr;
+}
+
+
+/// left jacobian
+M3d A_matrix(const V3 & v){
+  M3d res;
+  double squaredNorm = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+	double norm = std::sqrt(squaredNorm);
+	if(norm < 1e-6){
+		res = M3d::Identity();
+	}
+	else{
+    M3d K;
+    K << 0.0, -v[2], v[1], v[2], 0.0, -v[0], -v[1], v[0], 0.0;
+		res = M3d::Identity() + (1 - std::cos(norm)) / squaredNorm * K 
+        + (1 - std::sin(norm) / norm) / squaredNorm * K * K;
+	}
+  return res;
+}
+
+
+void ESKF::SetInitialConditions(Options options, const V3& init_bg, 
+                                const V3& init_ba, const float imu_scale,
+                                const V3& gravity) 
+{
+  BuildNoise(options);
+  options_ = options;
+  bg_ = init_bg;
+  ba_ = init_ba;
+  g_ = gravity;
+  imu_scale_ = imu_scale;
+
+  P_ = 1e-4 * M18::Identity();
+  P_.template block<3, 3>(0, 0) = 0.1 * M_PI / 180.0 * M3::Identity();   // r
+  P_ = ProjectGravityCovariance(P_, g_);
+  PublishForwardSnapshot(false);
+
+}
+
+
+void ESKF::SetInitialVelocityVariance(float vel_var) {
+  if (vel_var <= 0.0f) {
+    return;
+  }
+  P_.template block<3, 3>(6, 6) = vel_var * M3::Identity();
+}
+
+
+void ESKF::PublishForwardSnapshot(bool ready) {
+  std::lock_guard<std::mutex> lock(forward_mutex_);
+  fw_.ready = ready;
+  fw_.imu_scale = imu_scale_;
+  fw_.R = R_;
+  fw_.p = p_;
+  fw_.v = v_;
+  fw_.bg = bg_;
+  fw_.ba = ba_;
+  fw_.g = g_;
+  if (ready && (current_obs_time_ns_ > 0 || current_obs_time_ > 0.0)) {
+    fw_.time = current_obs_time_;
+    fw_.time_ns = current_obs_time_ns_;
+    if (last_imu_time_ns_ > 0 || last_imu_time_ > 0.0) {
+      fw_.last_imu = last_imu_;
+    } else {
+      fw_.last_imu = IMUData();
+    }
+  } else {
+    fw_.time = -1.0;
+    fw_.time_ns = -1;
+    fw_.last_imu = IMUData();
+  }
+}
+
+
+void ESKF::SeedIntegrationAnchor(const IMUData& imu) {
+  last_imu_ = imu;
+  last_imu_time_ = imu.secs;
+  last_imu_time_ns_ = imu.stamp_ns;
+  current_time_ = imu.secs;
+  current_time_ns_ = imu.stamp_ns;
+  last_obs_time_ = imu.secs;
+  last_obs_time_ns_ = imu.stamp_ns;
+  current_obs_time_ = imu.secs;
+  current_obs_time_ns_ = imu.stamp_ns;
+  PublishForwardSnapshot(init_);
+}
+
+
+void ESKF::SetX(const SysState& x, const int64_t stamp_ns) {
+  // No IMU sample corresponds exactly to an externally supplied pose time.
+  // Let the first subsequent IMU establish the integration baseline.
+  last_imu_time_ = -1.0;
+  last_imu_time_ns_ = -1;
+  last_imu_ = IMUData();
+  current_time_ = x.timestamp;
+  current_time_ns_ = stamp_ns;
+  R_ = x.R;
+  p_ = x.p;
+  v_ = x.v;
+  bg_ = x.bg;
+  ba_ = x.ba;
+  PublishForwardSnapshot(init_);
+}
+
+
+void ESKF::BuildNoise(const Options& options) {
+  double et = options.gyro_var_;
+  double ev = options.acce_var_;
+  double eg = options.bias_gyro_var_;
+  double ea = options.bias_acce_var_;
+
+  double et2 = et;  // * et;
+  double ev2 = ev;  // * ev;
+  double eg2 = eg;  // * eg;
+  double ea2 = ea;  // * ea;
+
+  // set Q
+  Q_.diagonal() << et2, et2, et2,    // ng: r
+                   ev2, ev2, ev2,    // na: v  -> p
+                   eg2, eg2, eg2,    // nbg: bg -> w -> r
+                   ea2, ea2, ea2;    // nba: ba -> a -> v -> p
+}
+
+void ESKF::Update() {
+  R_ = R_ * SO3::Exp(dx_.template block<3, 1>(0, 0));
+  Eigen::Quaterniond q_norm(R_.R_.cast<double>());
+  q_norm.normalize();
+  R_.R_ = q_norm.toRotationMatrix().cast<scalar>();
+  p_ += dx_.template block<3, 1>(3, 0);
+  v_ += dx_.template block<3, 1>(6, 0);
+
+  bg_ += dx_.template block<3, 1>(9, 0);
+  ba_ += dx_.template block<3, 1>(12, 0);
+
+  g_ += dx_.template block<3, 1>(15, 0);
+  g_ = g_gravity_norm * (g_.normalized());
+
+  PublishForwardSnapshot(init_);
+}
+
+
+bool ESKF::Predict(const IMUData& imu, DynamicState& state_imu, DynamicState& state_robot){
+  std::lock_guard<std::mutex> lock(forward_mutex_);
+  if (!fw_.ready) {
+    return false;
+  }
+
+  /// first time predict after snapshot reset
+  if (fw_.time < 0.0 && fw_.time_ns < 0) {
+    fw_.time = imu.secs;
+    fw_.time_ns = imu.stamp_ns;
+    fw_.last_imu = imu;
+    return false;
+  }
+
+  const double dt = (imu.stamp_ns > 0 && fw_.time_ns > 0)
+                        ? static_cast<double>(imu.stamp_ns - fw_.time_ns) * 1e-9
+                        : (imu.secs - fw_.time);
+
+  if (dt <= 0.0 || dt > 0.2) {
+    if (dt > 0.2) {
+      fw_.time = imu.secs;
+      fw_.time_ns = imu.stamp_ns;
+      fw_.last_imu = imu;
+    }
+    return false;
+  }
+
+  const bool has_prev_imu = (fw_.last_imu.stamp_ns > 0 || fw_.last_imu.secs > 0.0);
+  V3 acc = has_prev_imu ? (0.5f * (imu.acc + fw_.last_imu.acc)) : imu.acc;
+  acc = fw_.imu_scale * acc - fw_.ba;
+
+  V3 gyr = (has_prev_imu ? (0.5f * (imu.gyr + fw_.last_imu.gyr)) : imu.gyr) - fw_.bg;
+  V3 new_p = fw_.p + fw_.v * dt + 0.5f * (fw_.R.R() * acc) * dt * dt + 0.5f * fw_.g * dt * dt;
+  V3 new_v = fw_.v + fw_.R.R() * acc * dt + fw_.g * dt;
+  SO3 new_R = fw_.R * SO3::Exp(gyr, dt);
+
+  fw_.R = new_R;
+  fw_.v = new_v;
+  fw_.p = new_p;
+
+  state_imu.time = imu.secs;
+  state_imu.R = fw_.R.R_;
+  state_imu.p = fw_.p;
+  state_imu.v = fw_.v;
+  state_imu.w = gyr;
+  state_imu.a = acc;
+  fw_.time = imu.secs;
+  fw_.time_ns = imu.stamp_ns;
+  fw_.last_imu = imu;
+
+  new_R.R_ = fw_.R.R_ * g_odom_robo.R_;
+  new_p = fw_.R.R_ * (-g_odom_robo.R_ * g_odom_robo.t_) + fw_.p;
+  state_robot.time = imu.secs;
+  state_robot.R = new_R.R_;
+  state_robot.p = new_p;
+
+  return true;
+}
+
+
+bool ESKF::Predict(const IMUData& imu) {
+
+  const bool use_ns = (imu.stamp_ns > 0);
+
+  if (use_ns ? (last_imu_time_ns_ < 0) : (last_imu_time_ < 0)) {
+    last_imu_time_ = imu.secs;
+    last_imu_time_ns_ = imu.stamp_ns;
+    last_imu_ = imu;
+    return false;
+  }
+
+  if (use_ns && last_obs_time_ns_ > 0) {
+    if (imu.stamp_ns <= last_obs_time_ns_) {
+      last_imu_time_ = imu.secs;
+      last_imu_time_ns_ = imu.stamp_ns;
+      last_imu_ = imu;
+      return false;
+    }
+  } else if (imu.secs <= last_obs_time_) {
+    last_imu_time_ = imu.secs;
+    last_imu_time_ns_ = imu.stamp_ns;
+    last_imu_ = imu;
+    return false;
+  }
+
+  current_time_ = imu.secs;
+  current_time_ns_ = imu.stamp_ns;
+
+  double dt = 0.0;
+  if (use_ns && last_imu_time_ns_ >= 0) {
+    if (last_obs_time_ns_ > 0 && last_imu_time_ns_ < last_obs_time_ns_) {
+      dt = static_cast<double>(imu.stamp_ns - last_obs_time_ns_) * 1e-9;
+    } else if (current_obs_time_ns_ > 0 && imu.stamp_ns > current_obs_time_ns_) {
+      dt = static_cast<double>(current_obs_time_ns_ - last_imu_time_ns_) * 1e-9;
+      current_time_ = current_obs_time_;
+      current_time_ns_ = current_obs_time_ns_;
+    } else {
+      dt = static_cast<double>(imu.stamp_ns - last_imu_time_ns_) * 1e-9;
+    }
+  } else {
+    if (last_imu_time_ < last_obs_time_) {
+      dt = imu.secs - last_obs_time_;
+    } else if (imu.secs > current_obs_time_) {
+      dt = current_obs_time_ - last_imu_time_;
+      current_time_ = current_obs_time_;
+    } else {
+      dt = imu.secs - last_imu_time_;
+    }
+  }
+  if (dt <= 0.0) {
+    last_imu_time_ = imu.secs;
+    last_imu_time_ns_ = imu.stamp_ns;
+    last_imu_ = imu;
+    return false;
+  }
+
+  V3 acc = 0.5 * (imu.acc + last_imu_.acc);
+  acc = imu_scale_ * acc;
+  acc = acc - ba_;
+  body_omega_ = 0.5 * (imu.gyr + last_imu_.gyr) - bg_;
+  M3 Jr_dt = (dt * RightJacobianSO3(body_omega_, dt)).cast<scalar>();   // J_l(-phi) = J_r(phi)
+
+  M3 R_m3 = R_.R_;
+  M3 R_dt = R_m3 * dt;
+
+  F_X f_x = F_X::Identity();
+  f_x.template block<3, 3>(0, 0) = SO3::Exp(-body_omega_, dt).R_;
+  f_x.template block<3, 3>(0, 9) = - Jr_dt;
+  f_x.template block<3, 3>(3, 6) = M3::Identity() * dt;
+  f_x.template block<3, 3>(6, 0) = - R_m3 * SO3::hat(acc) * dt;
+  f_x.template block<3, 3>(6, 12) = - R_dt;
+  f_x.template block<3, 3>(6, 15) = (M3::Identity() - GravityRadialProjector(g_)) * dt;
+  
+
+  F_W f_w = F_W::Zero();
+  f_w.template block<3, 3>(0, 0) = - Jr_dt;
+  f_w.template block<3, 3>(6, 3) = - R_dt;                 // v -> na
+  f_w.template block<3, 3>(9, 6) = M3::Identity() * dt;    // ba
+  f_w.template block<3, 3>(12, 9) = M3::Identity() * dt;   // bg
+
+  P_ = f_x * P_ * f_x.transpose() + f_w * Q_ * f_w.transpose();
+
+  global_acc_ = R_.R() * acc + g_;
+  p_ = p_ + v_ * dt + 0.5 * global_acc_ * dt * dt;
+  v_ = v_ + global_acc_ * dt;
+  R_ = R_ * SO3::Exp(body_omega_, dt);
+
+  last_imu_time_ = imu.secs;
+  last_imu_time_ns_ = imu.stamp_ns;
+  last_imu_ = imu;
+  return true;
+}
+
+
+const int STATE_DIM = 18;
+bool ESKF::UpdateObserve(ESKF::ObsFunc obs) {
+  // propagated state
+  SO3 R_pred = R_;
+  V3  p_pred = p_;
+  V3  v_pred = v_;
+  V3  bg_pred = bg_;
+  V3  ba_pred = ba_;
+  V3  g_pred = g_;
+
+  M18 P_pred = P_;
+
+  M6 HTVH;
+  V6 HTVr;
+
+  M18 Pk = M18::Zero();
+  M18 Qk = M18::Zero();
+  M18 K_x = M18::Zero();
+
+  need_converge_ = false;
+
+  for (int iter = 0; iter < options_.num_iterations_; ++iter) {
+    if (iter > 2) {
+      need_converge_ = true;
+    }
+
+    obs(GetKFState(), HTVH, HTVr);
+
+    V18 dx_prior = V18::Zero();
+    dx_prior.template block<3,1>(0,0)  = (R_pred.inverse() * R_).log_vee();
+    dx_prior.template block<3,1>(3,0)  = p_  - p_pred;
+    dx_prior.template block<3,1>(6,0)  = v_  - v_pred;
+    dx_prior.template block<3,1>(9,0)  = bg_ - bg_pred;
+    dx_prior.template block<3,1>(12,0) = ba_ - ba_pred;
+    dx_prior.template block<3,1>(15,0) = g_  - g_pred;
+
+    M18 G_prior = M18::Identity();
+
+    M3 J_prior = M3::Identity()
+               - 0.5 * SO3::hat(dx_prior.template block<3,1>(0,0));
+
+    G_prior.template block<3,3>(0,0) = J_prior;
+
+    Pk = ProjectGravityCovariance(G_prior * P_pred * G_prior.transpose(), g_);
+
+    dx_prior = G_prior * dx_prior;
+
+    // H^T R^{-1} H
+    M18 HTRH = M18::Zero();
+    HTRH.template block<6,6>(0,0) = HTVH;
+
+    // information form
+    M18 A = Pk.inverse() + HTRH;
+    Qk = A.inverse();
+
+    V18 b = V18::Zero();
+    b.template head<6>() = HTVr;
+
+    K_x = Qk * HTRH;
+
+    // dx = K_h + (K_x - I) * dx_prior
+    dx_ = Qk * b + (K_x - M18::Identity()) * dx_prior;
+    dx_.tail<3>() -= (GravityRadialProjector(g_) * dx_.tail<3>()).eval();
+
+    Update();
+
+    if (dx_.lpNorm<Eigen::Infinity>() < options_.quit_eps_ && iter > 0) {
+      break;
+    }
+  }
+
+  M18 G_reset = M18::Identity();
+  M3 J_reset = M3::Identity()
+             - 0.5 * SO3::hat(dx_.template block<3,1>(0,0));
+
+  G_reset.template block<3,3>(0,0) = J_reset;
+
+  P_ = ProjectGravityCovariance(G_reset * Qk * G_reset.transpose(), g_);
+
+  dx_.setZero();
+
+  last_obs_time_ = current_obs_time_;
+  last_obs_time_ns_ = current_obs_time_ns_;
+  return true;
+}
+
+}

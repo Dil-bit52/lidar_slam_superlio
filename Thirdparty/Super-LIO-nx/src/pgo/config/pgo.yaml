@@ -1,0 +1,67 @@
+cloud_topic: /lio/body_cloud
+odom_topic: /lio/odom_lidar
+map_frame: map
+odom_frame: odom
+body_frame: base_link_dog
+
+key_pose_delta_deg: 10.0
+key_pose_delta_trans: 0.5
+loop_search_radius: 1.0
+loop_time_tresh: 60.0
+loop_score_tresh: 0.15
+loop_submap_half_range: 5
+submap_resolution: 0.1
+min_loop_detect_duration: 5.0
+
+scan_context_enabled: true
+scan_context_num_rings: 20
+scan_context_num_sectors: 60
+scan_context_max_radius: 80.0
+scan_context_lidar_height: 2.0
+scan_context_history_frames: 0
+scan_context_distance_threshold: 0.78
+scan_context_query_interval: 5
+scan_context_ring_key_candidates: 20
+scan_context_num_candidates: 1
+scan_context_candidate_separation: 10
+scan_context_min_confirmations: 2
+scan_context_target_consistency: 15
+scan_context_yaw_consistency_deg: 15.0
+scan_context_bbs_cooldown_keyframes: 50
+
+bbs_source_resolution: 0.5
+bbs_min_level_resolution: 0.5
+bbs_max_level: 6
+bbs_xy_search_range: 10.0
+bbs_z_search_range: 3.0
+bbs_roll_pitch_search_deg: 7.0
+bbs_yaw_search_deg: 180.0
+bbs_score_threshold_percentage: 0.25
+bbs_backend: gpu
+bbs_num_threads: 4
+bbs_timeout_ms: 3000
+loop_debug: false
+
+loop_overlap_distance: 0.5
+loop_min_source_overlap: 0.5
+# ICP only refines the BBS result; large deviations indicate an unreliable match.
+loop_max_icp_refinement_translation: 3.0
+loop_max_icp_refinement_rotation_deg: 10.0
+# Separate physical scales for the loop factor, protected by a Huber kernel.
+loop_rotation_sigma_deg: 2.0
+loop_translation_sigma: 0.5
+loop_huber_threshold: 10.0
+
+# The legacy second pass is optional and disabled by default. When enabled, it
+# searches in 3D rather than collapsing candidate poses onto the XY plane.
+second_pass_enabled: false
+second_pass_search_radius: 2.0
+second_pass_top_k: 3
+second_pass_cluster_radius: 10.0
+second_pass_nms_separation: 15
+second_pass_max_loops_per_region: 2
+
+map_resolution: 0.2
+map_publish_keyframe_interval: 0
+save_directory: /tmp/super_lio_pgo
+save_patches: true

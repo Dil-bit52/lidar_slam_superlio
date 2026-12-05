@@ -1,0 +1,65 @@
+/**:
+  ros__parameters:
+    use_sim_time: false
+    lio.ros.map_frame: "map"
+    lio.ros.odom_frame: "odom"
+    lio.ros.body_frame: "base_link"
+    lio.ros.lidar_frame: "rslidar"
+    lio.ros.lidar_topic: "/portal_bot/rslidar_helios_points"
+    lio.ros.imu_topic: "/portal_bot/airy_front_left/imu"
+    lio.ros.lidar_reliable: false
+    lio.ros.publish_tf: false
+    lio.ros.output_queue_depth: 128
+
+    lio.map.save_map: false
+    lio.map.if_filter: true
+    lio.map.save_map_dir: "map_portal"
+    lio.map.map_name: "construction_maze_portal.pcd"
+    lio.map.ds_size: 0.2
+    lio.map.save_interval: 500
+
+    # Helios PointCloud2 matches the CUSTOM layout.
+    lio.sensor.lidar_type: 7
+    # Unified base-frame vehicle envelope filter (matching RKO-LIO min_range = 2.5 m).
+    lio.sensor.blind: 0.2
+    lio.output.blind: 0.2
+    lio.sensor.base_blind: 2.5
+    lio.sensor.maxrange: 100.0
+    lio.sensor.filter_rate: 1
+    lio.sensor.voxel_fliter_size: 0.2
+    lio.sensor.gravity_norm: 9.81
+    lio.sensor.imu_type: 1
+    lio.sensor.imu_na: 0.0001
+    lio.sensor.imu_ng: 0.000001
+    lio.sensor.imu_nba: 0.00000001
+    lio.sensor.imu_nbg: 0.0000000001
+
+    # Roof Helios -> front-left IMU: translation, then column-major rotation.
+    lio.extrinsic.lidar_imu: [-0.7487615433949861, 0.3606244584051393, -0.3,
+                            0.7071067811865476, 0.7071067811865476, 0.0,
+                            0.7071067811865476, -0.7071067811865476, 0.0,
+                            0.0, 0.0, -1.0]
+    # IMU position in base_link, followed by roll/pitch/yaw in degrees.
+    lio.extrinsic.odom_robo: [1.2144543648263, 0.7844543648263, 1.68,
+                            180.0, 0.0, 45.0]
+
+    lio.hash_map.hash_capacity: 1000000
+    lio.hash_map.vox_resolution: 0.5
+    lio.kf.kf_type: 0
+    lio.kf.kf_max_iterations: 4
+    lio.kf.kf_align_gravity: true
+    lio.kf.kf_quit_eps: 0.001
+
+    lio.output.robot: false
+    lio.output.publish_robot_odometry: false
+    lio.output.plan_env_world: false
+    lio.output.plan_env_body: false
+    lio.output.planner: false
+    lio.output.ml_map: false
+    lio.output.map: false
+    lio.output.dense: false
+    lio.output.pub_step: 1
+    lio.output.deskewed_scan_topic: "/super_lio/deskewed_scan"
+    lio.output.deskewed_scan_source: "localization"
+    lio.runtime.tbb_threads: 1
+    lio.eva.timer: false

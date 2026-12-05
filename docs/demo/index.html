@@ -1,0 +1,1647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiDAR SLAM in your browser</title>
+<meta name="description" content="lidar_slam (RKO-LIO odometry and graph_based_slam loop closure), compiled to WebAssembly, mapping a public Livox MID-360 recording in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+  /* Dark, point-cloud-first look: the 3D view fills the window; a top bar, a step-by-step sidebar,
+     floating stat chips and, before anything is loaded, a centred start card sit on top of it. */
+  :root {
+    --bg: #07090e; --surface: rgba(15, 19, 28, 0.78); --surface-2: rgba(255, 255, 255, 0.04);
+    --line: rgba(255, 255, 255, 0.09); --line-2: rgba(255, 255, 255, 0.16);
+    --text: #eef1f7; --muted: #8b94a7; --faint: #5d6678;
+    --accent: #38d1ff; --accent-2: #8b5cf6; --grad: linear-gradient(135deg, #38d1ff 0%, #6d7bff 55%, #a855f7 100%);
+    --ok: #34d399; --warn: #fbbf24; --bad: #f87171;
+    --radius: 14px; --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.5 Inter, "Hiragino Sans", "Noto Sans JP", system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased; overflow: hidden; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code { font: 500 12px "JetBrains Mono", ui-monospace, monospace; background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+  #view { position: fixed; inset: 0; }
+  #view::after { content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(120% 80% at 70% 10%, rgba(56, 209, 255, 0.07), transparent 60%),
+                radial-gradient(90% 70% at 10% 100%, rgba(168, 85, 247, 0.08), transparent 60%); }
+  .glass { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); box-shadow: var(--shadow); }
+  [hidden] { display: none !important; }
+
+  /* Top bar */
+  .topbar { position: fixed; left: 16px; right: 16px; top: 14px; height: 52px; display: flex; align-items: center; gap: 14px; padding: 0 10px 0 14px; z-index: 6; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand svg { flex: none; }
+  .brand h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chip { font: 600 10.5px Inter, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+  .spacer { flex: 1; }
+  .seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; }
+  .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; border-radius: 7px; font: 500 13px Inter, "Noto Sans JP", sans-serif; cursor: pointer; white-space: nowrap; }
+  .seg button:hover:not(:disabled) { color: var(--text); }
+  .seg button[aria-selected="true"], .seg button[aria-pressed="true"] { background: rgba(255, 255, 255, 0.1); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+  .seg.small button { padding: 4px 9px; font-size: 12px; }
+  #docs-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); font-weight: 600; font-size: 13px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--line-2); white-space: nowrap; }
+  #docs-link:hover { text-decoration: none; border-color: var(--accent); }
+  #progress { position: fixed; left: 0; right: 0; top: 0; height: 3px; width: 100%; appearance: none; -webkit-appearance: none; border: 0; background: transparent; z-index: 7; }
+  #progress::-webkit-progress-bar { background: transparent; }
+  #progress::-webkit-progress-value { background: var(--grad); }
+  #progress::-moz-progress-bar { background: var(--grad); }
+
+  /* Sidebar with the four steps */
+  .sidebar { position: fixed; left: 16px; top: 80px; bottom: 16px; width: 380px; display: flex; flex-direction: column; z-index: 5; overflow: hidden; }
+  .sidebar .scroll { overflow-y: auto; padding: 6px 16px 16px; flex: 1; }
+  .step { padding: 14px 0 12px; border-bottom: 1px solid var(--line); }
+  .step:last-child { border-bottom: 0; }
+  .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .step-num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font: 700 11px Inter, sans-serif; color: var(--muted); border: 1px solid var(--line-2); flex: none; }
+  .step.active .step-num { background: var(--grad); color: #fff; border-color: transparent; }
+  .step.done .step-num { background: rgba(52, 211, 153, 0.15); color: var(--ok); border-color: rgba(52, 211, 153, 0.4); }
+  .step-title { font-weight: 650; font-size: 13.5px; letter-spacing: -0.01em; }
+  .step-head .badge { margin-left: auto; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+  p, .muted { color: var(--muted); margin: 6px 0; font-size: 13px; }
+  button, select, textarea { font: 500 13px Inter, "Noto Sans JP", sans-serif; color: var(--text); }
+  button { background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 13px; cursor: pointer; transition: border-color .15s, background .15s, transform .05s; }
+  button:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.07); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: var(--grad); border-color: transparent; color: #fff; font-weight: 650; box-shadow: 0 6px 20px rgba(109, 123, 255, 0.35); }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--grad); }
+  button.wide { flex: 1; padding: 11px 14px; font-size: 14px; }
+  select { appearance: none; -webkit-appearance: none; background: var(--surface-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%238b94a7' stroke-width='1.5' fill='none'/%3E%3C/svg%3E") no-repeat right 11px center;
+    border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 30px 8px 11px; cursor: pointer; max-width: 100%; }
+  select option { background: #111520; }
+  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); flex: 1; min-width: 150px; font-weight: 500; }
+  textarea { width: 100%; min-height: 120px; font: 500 12px/1.45 "JetBrains Mono", ui-monospace, monospace; background: rgba(0, 0, 0, 0.3); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px; }
+  details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸"; display: inline-block; width: 14px; transition: transform .15s; }
+  details[open] > summary::before { transform: rotate(90deg); }
+  /* Switch-style checkboxes */
+  label.switch { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; color: var(--text); user-select: none; }
+  label.switch input { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); position: relative; margin: 0; cursor: pointer; transition: background .2s; flex: none; }
+  label.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  label.switch input:checked { background: linear-gradient(135deg, #38d1ff, #6d7bff); }
+  label.switch input:checked::after { transform: translateX(14px); }
+  label.switch input:disabled { opacity: 0.5; }
+  .dropzone { border: 1.5px dashed var(--line-2); border-radius: 12px; padding: 16px; text-align: center; color: var(--muted); font-size: 12.5px; cursor: pointer; transition: border-color .15s, background .15s; }
+  .dropzone b { color: var(--text); font-size: 13.5px; }
+  .dropzone:hover, body.dragging .dropzone { border-color: var(--accent); background: rgba(56, 209, 255, 0.06); }
+  /* Doctor */
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font: 650 11px Inter, "Noto Sans JP", sans-serif; letter-spacing: 0.02em; }
+  .badge.ready { background: rgba(52, 211, 153, 0.15); color: var(--ok); }
+  .badge.ready_with_warnings { background: rgba(251, 191, 36, 0.15); color: var(--warn); }
+  .badge.action_required { background: rgba(248, 113, 113, 0.15); color: var(--bad); }
+  .file-name { font: 500 11.5px "JetBrains Mono", ui-monospace, monospace; color: var(--faint); word-break: break-all; }
+  .doctor { list-style: none; padding: 0; margin: 8px 0 4px; font-size: 13px; }
+  .doctor li { margin: 0 0 7px; padding-left: 24px; position: relative; line-height: 1.45; }
+  .doctor li::before { position: absolute; left: 0; top: 1px; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; font: 700 10px Inter, sans-serif; }
+  .doctor li.pass::before { content: "✓"; background: rgba(52, 211, 153, 0.15); color: var(--ok); }
+  .doctor li.warn::before { content: "!"; background: rgba(251, 191, 36, 0.15); color: var(--warn); }
+  .doctor li.fail::before { content: "✕"; background: rgba(248, 113, 113, 0.15); color: var(--bad); }
+  .doctor .next { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .doctor details { font-size: 11px; color: var(--faint); margin-top: 2px; }
+  .doctor details summary { font-size: 11px; color: var(--faint); }
+  #error { color: var(--bad); display: none; font-size: 13px; background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.25); border-radius: 10px; padding: 9px 11px; }
+  .about { padding: 12px 16px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); }
+  .about p { font-size: 12px; color: var(--faint); margin: 0; }
+
+  /* Floating stats */
+  .hud { position: fixed; left: 412px; right: 16px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 8px; z-index: 4; pointer-events: none; }
+  .stat { padding: 8px 13px; min-width: 104px; }
+  .stat .label { display: block; font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .stat .value { display: block; font: 600 15px Inter, sans-serif; font-variant-numeric: tabular-nums; margin-top: 1px; white-space: nowrap; }
+  .legend { position: fixed; right: 16px; bottom: 82px; z-index: 4; font-size: 11.5px; color: var(--faint); text-align: right; max-width: min(520px, calc(100vw - 440px)); }
+  .legend a { color: var(--muted); }
+
+  /* Start card, shown before anything is loaded */
+  .hero { position: fixed; left: 50%; top: 52%; transform: translate(-50%, -50%); width: min(560px, calc(100vw - 32px)); padding: 34px 32px 26px; text-align: center; z-index: 8; }
+  .hero h2 { margin: 14px 0 8px; font-size: 26px; line-height: 1.2; letter-spacing: -0.02em; font-weight: 700; }
+  .hero h2 span { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero p { font-size: 14px; color: var(--muted); margin: 0 auto 20px; max-width: 440px; }
+  .hero .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .hero .actions button { padding: 12px 20px; font-size: 14.5px; }
+  .hero .hint { margin-top: 18px; font-size: 12px; color: var(--faint); }
+  .quality { border: 1px solid var(--line, rgba(255,255,255,0.08)); border-radius: 10px; padding: 10px 12px; margin: 12px 0 0; }
+  .quality .row { margin: 0; }
+  .quality .doctor { margin-top: 10px; }
+  .quality-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); margin: 8px 0 4px; }
+  .quality-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .quality-yaml { font-size: 11.5px; color: var(--muted); }
+  body.osm-on .legend { background: rgba(7, 9, 14, 0.78); padding: 6px 10px; border-radius: 8px; color: #c9d1dc; }
+  body.osm-on .legend a { color: #fff; }
+  .report { margin-top: 12px; border: 1px solid var(--line, rgba(255,255,255,0.08)); border-radius: 10px; padding: 10px 12px; }
+  .report-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+  .report-head .badge { margin-left: auto; }
+  .report li.issue { cursor: pointer; }
+  .report li.issue:hover { color: #fff; }
+  .lanes { border: 1px solid var(--line, rgba(255,255,255,0.08)); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+  .lanes-head { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+  .lanes input[type=number] { width: 100%; box-sizing: border-box; background: var(--surface-2); color: inherit; font: inherit;
+    border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 11px; }
+  .lanes input[type=range] { width: 100%; accent-color: #f472b6; }
+  .geo-note { font-size: 12px; margin: 2px 0 10px; }
+  .sensor-why { font-size: 11px; color: var(--faint); font-weight: 400; min-height: 1em; }
+  .hero .hint a { color: var(--muted); }
+  .hero-drop { margin: 0 auto 22px; width: 84px; height: 84px; border-radius: 22px; display: grid; place-items: center; background: rgba(56, 209, 255, 0.08); border: 1.5px dashed rgba(56, 209, 255, 0.45); }
+  body.dragging .hero-drop { background: rgba(56, 209, 255, 0.16); }
+  body.hero-open .sidebar, body.hero-open .hud, body.hero-open .legend { display: none; }
+  #drop-overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(7, 9, 14, 0.6); font-size: 22px; font-weight: 700; color: var(--text); z-index: 20; pointer-events: none; }
+  #drop-overlay::before { content: ""; position: absolute; inset: 14px; border: 2px dashed var(--accent); border-radius: 20px; }
+  body.dragging #drop-overlay { display: flex; }
+
+  /* Narrow screens: the sidebar becomes a bottom sheet over the map. */
+  @media (max-width: 820px) {
+    .topbar { left: 10px; right: 10px; top: 10px; height: 48px; gap: 8px; padding: 0 6px 0 10px; }
+    .brand h1, .brand .chip { display: none; }
+    #docs-link { padding: 7px 9px; }
+    #docs-link .docs-text { display: none; }
+    .sidebar { left: 10px; right: 10px; top: auto; bottom: 10px; width: auto; max-height: 56vh; }
+    .hud { left: 10px; right: 10px; top: 68px; bottom: auto; }
+    .stat { min-width: 0; padding: 6px 10px; }
+    .stat .value { font-size: 13px; }
+    .legend { display: none; }
+    .seg button { padding: 6px 9px; }
+    .about { display: none; }
+  }
+  @media (max-width: 520px) {
+    .topbar { gap: 6px; }
+    .brand { display: none; }
+    .spacer { display: none; }
+    .topbar .seg:first-of-type { flex: 1; }
+    .topbar .seg:first-of-type button { flex: 1; padding: 6px 4px; font-size: 12px; }
+    .seg.small button { padding: 4px 6px; }
+    .hud .stat:nth-child(n+5) { display: none; }
+    .stat { flex: 1; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body class="hero-open">
+<div id="view"></div>
+<progress id="progress" value="0" max="1"></progress>
+
+<header class="topbar glass">
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38d1ff"/><stop offset=".55" stop-color="#6d7bff"/><stop offset="1" stop-color="#a855f7"/></linearGradient></defs><circle cx="13" cy="13" r="12" fill="none" stroke="url(#lg)" stroke-width="1.6"/><circle cx="13" cy="13" r="7" fill="none" stroke="url(#lg)" stroke-width="1.3" opacity=".7"/><circle cx="13" cy="13" r="2.4" fill="url(#lg)"/><path d="M13 13 L23 6" stroke="url(#lg)" stroke-width="1.6" stroke-linecap="round"/></svg>
+    <h1 data-i18n="title">LiDAR SLAM in your browser</h1>
+    <span class="chip">WebAssembly</span>
+  </div>
+  <div class="spacer"></div>
+  <nav class="seg" role="tablist" aria-label="Data">
+    <button id="tab-demo" role="tab" aria-selected="true" data-i18n="tab_demo">Demo recording</button>
+    <button id="tab-bag" role="tab" aria-selected="false" data-i18n="tab_bag">Your rosbag2</button>
+  </nav>
+  <div class="seg small" role="group" aria-label="Language"><button id="lang-en" aria-pressed="true">EN</button><button id="lang-ja" aria-pressed="false">日本語</button></div>
+  <a id="docs-link" href="../home.html" target="_top"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h7l3 3v9H3z M10 2v3h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="docs-text" data-i18n="docs_link">Documentation</span></a>
+</header>
+
+<section id="hero" class="hero glass" aria-labelledby="hero-title">
+  <div class="hero-drop"><svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0l-4 4m4-4l4 4M5 15v3a2 2 0 002 2h10a2 2 0 002-2v-3" fill="none" stroke="#38d1ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+  <h2 id="hero-title" data-i18n-html="hero_title">Drop a rosbag2, get a <span>map</span></h2>
+  <p data-i18n="hero_sub">Odometry, loop closure and pose-graph optimization run on this device. Save PCD, PLY, LAS or an Autoware map. Nothing is uploaded.</p>
+  <div class="actions">
+    <button id="hero-pick" class="primary" data-i18n="hero_pick">Choose a bag…</button>
+    <button id="hero-demo" data-i18n="hero_demo">Try a demo drive</button>
+  </div>
+  <div class="hint" data-i18n-html="hero_hint">.zip, a bag folder, .db3, .mcap or a ROS 1 .bag (or a saved map) · <a href="#" id="hero-folder">choose a folder</a></div>
+</section>
+
+<aside class="sidebar glass" aria-label="Steps">
+  <div class="scroll">
+    <section class="step active" id="step-data">
+      <div class="step-head"><span class="step-num">1</span><span class="step-title" data-i18n="step_data">Data</span></div>
+      <div id="pane-demo">
+        <div class="row"><select id="dataset" aria-label="Recording" style="width:100%"></select></div>
+        <p data-i18n="demo_note">A public Livox MID-360 drive, mapped right here.</p>
+      </div>
+      <div id="pane-bag" hidden>
+        <div class="dropzone" id="dropzone" data-i18n-html="dropzone"><b>Drop your rosbag2 here</b><br>its .zip, its folder, its .db3 / .mcap file, or a ROS 1 .bag — or a saved map to view</div>
+        <div class="row">
+          <input type="file" id="bag-file" accept=".zip,.db3,.mcap,.bag,.pcd,.ply,.las,.tum,.txt,.yaml,.osm" multiple hidden><button id="bag-pick" data-i18n="pick_file">Choose file…</button>
+          <input type="file" id="bag-dir" webkitdirectory hidden><button id="bag-pick-dir" data-i18n="pick_dir">Choose folder…</button>
+        </div>
+        <div id="map-info" class="file-name" hidden></div>
+        <label class="switch"><input type="checkbox" id="bag-auto" checked> <span data-i18n="auto_start">Make the map right after the check passes</span></label>
+      </div>
+    </section>
+
+    <section class="step" id="step-check" hidden>
+      <div id="doctor" hidden>
+        <details id="doctor-details" open>
+          <summary class="step-head" style="margin:0"><span class="step-num">2</span><span class="step-title" data-i18n="doctor">Check</span><span id="doctor-badge" class="badge"></span></summary>
+          <div id="doctor-name" class="file-name" style="margin-top:8px"></div>
+          <ul id="doctor-findings" class="doctor"></ul>
+        </details>
+        <div class="row">
+          <label class="field"><span data-i18n="sensor">LiDAR model</span><select id="bag-sensor"></select>
+            <small id="bag-sensor-why" class="sensor-why"></small></label>
+        </div>
+        <div class="row">
+          <label class="field"><span data-i18n="lidar_topic">LiDAR (PointCloud2)</span><select id="bag-lidar"></select></label>
+          <label class="field"><span data-i18n="imu_topic">IMU</span><select id="bag-imu"></select></label>
+        </div>
+        <div class="row">
+          <label class="field"><span data-i18n="keep">Points used per scan</span><select id="bag-keep">
+            <option value="1" data-i18n="keep_1">All</option><option value="2" data-i18n="keep_2">Every 2nd</option>
+            <option value="4" selected data-i18n="keep_4">Every 4th (faster)</option><option value="8" data-i18n="keep_8">Every 8th</option></select></label>
+        </div>
+        <details><summary data-i18n="advanced">Advanced: odometry parameters (RKO-LIO, JSON)</summary>
+          <textarea id="bag-params" spellcheck="false"></textarea>
+        </details>
+      </div>
+    </section>
+
+    <section class="step" id="step-map">
+      <div class="step-head"><span class="step-num" id="step-map-num">2</span><span class="step-title" data-i18n="step_map">Make the map</span></div>
+      <label class="switch"><input type="checkbox" id="loops" checked> <span data-i18n="loops">Loop closure (graph SLAM)</span></label>
+      <div class="row" style="margin-top:12px">
+        <button id="start" class="primary wide" data-i18n="start">Start</button>
+        <button id="pause" disabled data-i18n="pause">Pause</button>
+      </div>
+      <div class="row">
+        <select id="speed" aria-label="Playback speed">
+          <option value="1" data-i18n="speed_1">Real time</option>
+          <option value="4" data-i18n="speed_4">4× real time</option>
+          <option value="0" selected data-i18n="speed_0">As fast as possible</option>
+        </select>
+        <label class="switch"><input type="checkbox" id="follow" checked> <span data-i18n="follow">Follow</span></label>
+      </div>
+      <p id="error"></p>
+      <div id="report" class="report" hidden>
+        <div class="report-head"><span data-i18n="report_title">What happened while mapping</span><span id="report-badge" class="badge"></span></div>
+        <ul id="report-list" class="doctor"></ul>
+      </div>
+    </section>
+
+    <section class="step" id="export" hidden>
+      <div class="step-head"><span class="step-num" id="step-save-num">3</span><span class="step-title" data-i18n="save_map">Save the map</span></div>
+      <div class="row">
+        <label class="field"><span data-i18n="format">Format</span><select id="export-format"></select></label>
+        <label class="field" style="flex:0 1 120px;min-width:110px"><span data-i18n="voxel">Voxel filter</span><select id="export-voxel">
+          <option value="0" data-i18n="voxel_none">None</option><option value="0.1">0.1 m</option>
+          <option value="0.2" selected>0.2 m</option><option value="0.5">0.5 m</option></select></label>
+      </div>
+      <div id="lane-panel" class="lanes" hidden>
+        <div class="lanes-head" data-i18n="lanes_title">Lanes for Autoware (lanelet2_map.osm)</div>
+        <div id="lane-kept" class="muted geo-note" hidden>
+          <span data-i18n="lanes_kept">The opened map's own lanelet2 map is kept.</span>
+          <label class="switch"><input type="checkbox" id="lane-replace"> <span data-i18n="lanes_replace">Replace it with a lane along the trajectory</span></label>
+        </div>
+        <div id="lane-controls">
+          <div class="row">
+            <label class="field"><span data-i18n="lane_width">Lane width (m)</span><input type="number" id="lane-width" min="2" max="6" step="0.1" value="3.5"></label>
+            <label class="field"><span data-i18n="lane_speed">Speed limit (km/h)</span><input type="number" id="lane-speed" min="1" max="120" step="1" value="10"></label>
+            <label class="field"><span data-i18n="lane_segment">Lanelet length (m)</span><input type="number" id="lane-segment" min="5" max="200" step="5" value="25"></label>
+          </div>
+          <div class="row">
+            <label class="field"><span data-i18n="lane_from">Start along the path</span><input type="range" id="lane-from" min="0" max="100" value="0"></label>
+            <label class="field"><span data-i18n="lane_to">End along the path</span><input type="range" id="lane-to" min="0" max="100" value="100"></label>
+          </div>
+          <div id="lane-summary" class="muted geo-note"></div>
+        </div>
+        <label class="switch"><input type="checkbox" id="lane-show" checked> <span data-i18n="lanes_show">Show the lanes on the map</span></label>
+      </div>
+      <div id="export-geo" class="muted geo-note" hidden></div>
+      <div id="osm-row" hidden>
+        <label class="switch"><input type="checkbox" id="osm-show"> <span data-i18n="osm_show">Show on OpenStreetMap</span></label>
+        <div class="muted geo-note" data-i18n="osm_note">Loads map tiles of this area from openstreetmap.org.</div>
+      </div>
+      <div class="row"><button id="export-save" class="primary wide" data-i18n="download">Download</button></div>
+      <div id="export-note" class="muted" style="font-size:12px"></div>
+      <div class="row" style="margin-top:8px"><button id="report-save" class="wide" data-i18n="rep_save">Save a report to share (HTML)</button></div>
+      <div class="quality">
+        <div class="row" style="align-items:center"><button id="quality-run" data-i18n="quality_run">Check map quality</button>
+          <span id="quality-badge" class="badge" hidden></span></div>
+        <div id="quality-summary" hidden>
+          <ul id="quality-lines" class="doctor"></ul>
+          <label class="switch"><input type="checkbox" id="quality-color"> <span data-i18n="quality_color">Colour the map by sharpness</span></label>
+          <div id="quality-legend" class="quality-legend" hidden>
+            <span><i style="background:#34d399"></i><span data-i18n="quality_sharp">sharp</span></span>
+            <span><i style="background:#fde047"></i>4 cm</span><span><i style="background:#fb923c"></i>8.5 cm</span>
+            <span><i style="background:#ef4444"></i><span data-i18n="quality_blurred">blurred</span></span>
+            <span><i style="background:#475569"></i><span data-i18n="quality_not_flat">not flat</span></span>
+          </div>
+          <a href="#" id="quality-yaml" class="quality-yaml">map_quality_report.yaml</a>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div class="about"><p class="lead" data-i18n-html="lead"><a href="https://github.com/rsasaki0109/lidar_slam">lidar_slam</a> compiled to WebAssembly.</p></div>
+</aside>
+
+<div class="hud" aria-live="polite">
+  <div class="stat glass"><span class="label" data-i18n="stat_scans">Scans</span><span class="value" id="s-scans">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_dist">Distance</span><span class="value" id="s-dist">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_points">Map points</span><span class="value" id="s-points">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_submaps">Submaps</span><span class="value" id="s-submaps">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_loops">Loop closures</span><span class="value" id="s-loops">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_time">Data time</span><span class="value" id="s-time">–</span></div>
+  <div class="stat glass"><span class="label" data-i18n="stat_speed">Odometry speed</span><span class="value" id="s-speed">–</span></div>
+</div>
+<div class="legend"><span id="osm-credit" hidden data-i18n-html="osm_credit">Map tiles <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>. </span><span id="credit-data" data-i18n-html="credit_data">Data: Livox MID-360 public driving recording (<a href="https://zenodo.org/records/14841855">Zenodo 14841855</a>, CC BY 4.0), thinned. </span><span data-i18n="credit">Yellow: trajectory, green: loop closures. Drag to orbit, scroll to zoom.</span></div>
+<div id="drop-overlay" data-i18n="drop_overlay">Drop the rosbag2 to map it</div>
+
+<script src="sensor_presets.js"></script>
+<script src="run_diagnostics.js"></script>
+<script type="module">
+/* global SensorPresets, RunDiagnostics */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { FORMATS, autowareMapFiles, encodeTum, voxelDownsample, zipFiles } from './map_export.js';
+import { LANGUAGES, doctorText, language, setLanguage, t } from './i18n.js';
+import { alignToGnss, lanelet2Lines, lanelet2Osm, projectorInfoYaml, transformPoints } from './georef.js';
+import { tilesForBounds } from './osm_tiles.js';
+import { isMapUpload, openMapFiles } from './map_import.js';
+import { buildReportHtml } from './report.js';
+
+const MAX_POINTS = 3_000_000;
+const MAX_POSES = 40000;
+const MAX_SUBMAPS = 20000;
+const DATASETS = [
+  { id: 'clip60', label: 'dataset_clip60', clip: 'clip_mid360_60s.lswc2.gz' },
+  { id: 'loop', label: 'dataset_loop', clip: 'clip_mid360_loop.lswc2.gz', optional: true },
+];
+const container = document.getElementById('view');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+container.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const dark = true;
+scene.background = new THREE.Color(0x07090e);
+scene.fog = new THREE.FogExp2(0x07090e, 0.0016);
+// A faint ground grid (Z up), so the empty view reads as a 3D space.
+const grid = new THREE.GridHelper(600, 60, 0x1d2535, 0x121826);
+grid.rotateX(Math.PI / 2);
+grid.position.z = -2;
+scene.add(grid);
+// The map, trajectory, loops and marker, in the map frame; moved into the GNSS east-north frame
+// when shown on OpenStreetMap.
+const world = new THREE.Group();
+scene.add(world);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 5000);
+camera.up.set(0, 0, 1);
+camera.position.set(-30, -30, 40);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// Points are kept in the odometry frame (raw) with the submap they came with; what is drawn is
+// each point moved by its submap's correction (optimized pose x odometry pose^-1).
+const rawPositions = new Float32Array(MAX_POINTS * 3);
+const pointSubmap = new Int32Array(MAX_POINTS);
+const positions = new Float32Array(MAX_POINTS * 3);
+const colors = new Float32Array(MAX_POINTS * 3);
+const cloudGeometry = new THREE.BufferGeometry();
+cloudGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+cloudGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3).setUsage(THREE.DynamicDrawUsage));
+cloudGeometry.setDrawRange(0, 0);
+const cloudPoints = new THREE.Points(cloudGeometry, new THREE.PointsMaterial({ size: 0.12, vertexColors: true }));
+world.add(cloudPoints);
+
+const rawTrack = new Float64Array(MAX_POSES * 7);
+const trackTimes = new Float64Array(MAX_POSES);
+const trackSubmap = new Int32Array(MAX_POSES);
+const trackPositions = new Float32Array(MAX_POSES * 3);
+const trackGeometry = new THREE.BufferGeometry();
+trackGeometry.setAttribute('position', new THREE.BufferAttribute(trackPositions, 3).setUsage(THREE.DynamicDrawUsage));
+trackGeometry.setDrawRange(0, 0);
+world.add(new THREE.Line(trackGeometry, new THREE.LineBasicMaterial({ color: 0xffd166 })));
+const loopGeometry = new THREE.BufferGeometry();
+world.add(new THREE.LineSegments(loopGeometry, new THREE.LineBasicMaterial({ color: 0x34d399 })));
+// The two submaps of each loop closure, drawn at a fixed screen size (a loop edge can be shorter
+// than a metre).
+world.add(new THREE.Points(loopGeometry, new THREE.PointsMaterial({ color: 0x34d399, size: 14, sizeAttenuation: false, depthTest: false })));
+const marker = new THREE.Mesh(new THREE.ConeGeometry(0.8, 2.4, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+marker.geometry.rotateZ(-Math.PI / 2);
+marker.visible = false;
+world.add(marker);
+
+// Row-major 3x4 correction per submap; submap -1 (no backend) is the identity, and PENDING (a
+// frame the backend worker has not reached yet) takes the latest submap's.
+const PENDING = -2;
+let latestSubmap = -1;
+const corrections = new Float64Array(MAX_SUBMAPS * 12);
+const optimizedSubmaps = new Float64Array(MAX_SUBMAPS * 3);
+let pointCount = 0;
+let poseCount = 0;
+let distance = 0;
+let lastPose = null;
+let keepEvery = 0;
+let loopCount = 0;
+
+function matrixOf(p) {  // x y z qx qy qz qw -> row-major 3x4
+  const m = new THREE.Matrix4().compose(new THREE.Vector3(p[0], p[1], p[2]),
+    new THREE.Quaternion(p[3], p[4], p[5], p[6]), new THREE.Vector3(1, 1, 1));
+  return m;
+}
+function setCorrection(id, odometry, optimized) {
+  const c = matrixOf(optimized).multiply(matrixOf(odometry).invert()).elements;  // column-major
+  corrections.set([c[0], c[4], c[8], c[12], c[1], c[5], c[9], c[13], c[2], c[6], c[10], c[14]], id * 12);
+  optimizedSubmaps.set([optimized[0], optimized[1], optimized[2]], id * 3);
+}
+function correct(src, si, s, dst, di) {
+  if (s === PENDING) s = latestSubmap;
+  if (s < 0) { dst[di] = src[si]; dst[di + 1] = src[si + 1]; dst[di + 2] = src[si + 2]; return; }
+  const c = s * 12, x = src[si], y = src[si + 1], z = src[si + 2];
+  dst[di] = corrections[c] * x + corrections[c + 1] * y + corrections[c + 2] * z + corrections[c + 3];
+  dst[di + 1] = corrections[c + 4] * x + corrections[c + 5] * y + corrections[c + 6] * z + corrections[c + 7];
+  dst[di + 2] = corrections[c + 8] * x + corrections[c + 9] * y + corrections[c + 10] * z + corrections[c + 11];
+}
+
+// Height colours on the dark view: blue low, through cyan and violet, to pale amber high.
+const RAMP = [[0, 0x3b5bdb], [0.33, 0x38d1ff], [0.68, 0xc084fc], [1, 0xfde68a]].map(
+  ([at, hex]) => [at, new THREE.Color(hex)]);
+const rampColor = new THREE.Color();
+function heightColor(z, out, i) {
+  const t = Math.min(1, Math.max(0, (z + 3) / 12));
+  let k = 1;
+  while (k < RAMP.length - 1 && t > RAMP[k][0]) k++;
+  const [a0, c0] = RAMP[k - 1];
+  const [a1, c1] = RAMP[k];
+  rampColor.copy(c0).lerp(c1, (t - a0) / (a1 - a0));
+  out[i] = rampColor.r; out[i + 1] = rampColor.g; out[i + 2] = rampColor.b;
+}
+
+// Each odometry output frame's points (framePoints[f] .. framePoints[f + 1]), so the backend's
+// later answer (which submap the frame belongs to) can be applied to them.
+// frameSubmap holds the backend's answers, which can arrive before the frame itself.
+const framePoints = new Int32Array(MAX_POSES + 1);
+const frameSubmap = new Int32Array(MAX_POSES).fill(PENDING);
+let frameCount = 0;
+const submapOfFrame = (f, s) => (s === PENDING && f < MAX_POSES ? frameSubmap[f] : s);
+let sampleCounter = 0;
+function addPoints(points, pointCounts, submapIds) {
+  const start = pointCount;
+  let p = 0;
+  for (let o = 0; o < pointCounts.length; o++) {
+    const s = submapOfFrame(frameCount, submapIds[o]);
+    if (frameCount < MAX_POSES) framePoints[frameCount] = pointCount;
+    for (let i = 0; i < pointCounts[o]; i++, p += 3) {
+      if (sampleCounter++ % keepEvery !== 0 || pointCount >= MAX_POINTS) continue;
+      rawPositions[pointCount * 3] = points[p];
+      rawPositions[pointCount * 3 + 1] = points[p + 1];
+      rawPositions[pointCount * 3 + 2] = points[p + 2];
+      pointSubmap[pointCount] = s;
+      correct(rawPositions, pointCount * 3, s, positions, pointCount * 3);
+      heightColor(points[p + 2], colors, pointCount * 3);
+      pointCount += 1;
+    }
+    frameCount += 1;
+    if (frameCount <= MAX_POSES) framePoints[frameCount] = pointCount;
+  }
+  if (pointCount <= start) return;
+  markDirty(start, pointCount);
+  cloudGeometry.setDrawRange(0, pointCount);
+}
+
+// Points changed since the last frame, uploaded once before it is drawn (several worker messages
+// can arrive between two frames, so ranges are merged rather than replaced).
+let dirtyStart = Infinity;
+let dirtyEnd = 0;
+function markDirty(start, end) {
+  dirtyStart = Math.min(dirtyStart, start);
+  dirtyEnd = Math.max(dirtyEnd, end);
+}
+function uploadDirty() {
+  if (dirtyEnd <= dirtyStart) return;
+  for (const attr of [cloudGeometry.attributes.position, cloudGeometry.attributes.color]) {
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(dirtyStart * 3, (dirtyEnd - dirtyStart) * 3);
+    attr.needsUpdate = true;
+  }
+  dirtyStart = Infinity;
+  dirtyEnd = 0;
+}
+
+function placeTrackPoint(i) {
+  correct(rawTrack, i * 7, trackSubmap[i], trackPositions, i * 3);
+}
+function addPoses(poses, submapIds) {
+  for (let i = 0; i < poses.length / 8 && poseCount < MAX_POSES; i++) {
+    rawTrack.set(poses.subarray(i * 8 + 1, i * 8 + 8), poseCount * 7);
+    trackTimes[poseCount] = poses[i * 8];
+    trackSubmap[poseCount] = submapOfFrame(poseCount, submapIds[i]);
+    const x = poses[i * 8 + 1], y = poses[i * 8 + 2], z = poses[i * 8 + 3];
+    if (lastPose) distance += Math.hypot(x - lastPose[0], y - lastPose[1], z - lastPose[2]);
+    lastPose = [x, y, z];
+    placeTrackPoint(poseCount);
+    poseCount += 1;
+  }
+  updateMarker();
+  trackGeometry.attributes.position.needsUpdate = true;
+  trackGeometry.setDrawRange(0, poseCount);
+}
+function updateMarker() {
+  if (!poseCount) return;
+  const i = poseCount - 1;
+  marker.position.set(trackPositions[i * 3], trackPositions[i * 3 + 1], trackPositions[i * 3 + 2]);
+  const q = new THREE.Quaternion(rawTrack[i * 7 + 3], rawTrack[i * 7 + 4], rawTrack[i * 7 + 5], rawTrack[i * 7 + 6]);
+  const s = trackSubmap[i] === PENDING ? latestSubmap : trackSubmap[i];
+  if (s >= 0) {
+    const c = corrections.subarray(s * 12, s * 12 + 12);
+    const r = new THREE.Matrix4().set(c[0], c[1], c[2], 0, c[4], c[5], c[6], 0, c[8], c[9], c[10], 0, 0, 0, 0, 1);
+    q.premultiply(new THREE.Quaternion().setFromRotationMatrix(r));
+  }
+  marker.quaternion.copy(q);
+  marker.visible = true;
+}
+
+// The backend worker reached frame f: it belongs to submap s (and may have started it).
+function assignFrame(f, s) {
+  if (f >= MAX_POSES) return;
+  frameSubmap[f] = s;
+  if (f >= frameCount) return;  // the odometry's message is still on its way
+  trackSubmap[f] = s;
+  placeTrackPoint(f);
+  const end = f + 1 < frameCount ? framePoints[f + 1] : pointCount;
+  for (let i = framePoints[f]; i < end; i++) {
+    pointSubmap[i] = s;
+    correct(rawPositions, i * 3, s, positions, i * 3);
+  }
+  if (end > framePoints[f]) markDirty(framePoints[f], end);
+}
+
+// A pose-graph optimization moved every submap: redraw the map, the trajectory and the loops.
+function applyGraph(m) {
+  const count = m.odometry.length / 7;
+  // How far this optimization moved the submaps it already had (the drift a loop closure fixed).
+  for (let i = 0; i < count - 1 && i < MAX_SUBMAPS; i++) {
+    const o = optimizedSubmaps.subarray(i * 3, i * 3 + 3);
+    maxLoopCorrection = Math.max(maxLoopCorrection, Math.hypot(m.optimized[i * 7] - o[0], m.optimized[i * 7 + 1] - o[1], m.optimized[i * 7 + 2] - o[2]));
+  }
+  for (let i = 0; i < count && i < MAX_SUBMAPS; i++) {
+    setCorrection(i, m.odometry.subarray(i * 7, i * 7 + 7), m.optimized.subarray(i * 7, i * 7 + 7));
+  }
+  for (let i = 0; i < pointCount; i++) correct(rawPositions, i * 3, pointSubmap[i], positions, i * 3);
+  for (let i = 0; i < poseCount; i++) placeTrackPoint(i);
+  markDirty(0, pointCount);
+  trackGeometry.attributes.position.needsUpdate = true;
+  updateMarker();
+  const segments = new Float32Array(m.loops.length * 3);
+  for (let k = 0; k < m.loops.length; k++) segments.set(optimizedSubmaps.subarray(m.loops[k] * 3, m.loops[k] * 3 + 3), k * 3);
+  loopGeometry.setAttribute('position', new THREE.BufferAttribute(segments, 3));
+  loopGeometry.computeBoundingSphere();
+  loopCount = m.loops.length / 2;
+  stats.loops = { loops: loopCount, n: m.optimizations };
+  renderStats();
+}
+
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------------- state and text ---
+let phase = 'idle';  // idle | inspecting | running | done
+const stats = {};
+let lastError = null;
+function renderStats() {
+  const locale = language() === 'ja' ? 'ja-JP' : 'en-US';
+  if (stats.scans) $('s-scans').textContent = stats.scans;
+  if (stats.time !== undefined) $('s-time').textContent = `${stats.time.toFixed(1)} s`;
+  if (stats.speed !== undefined) $('s-speed').textContent = t('realtime', { x: stats.speed.toFixed(1) });
+  if (stats.scans) $('s-dist').textContent = `${distance.toFixed(1)} m`;
+  if (stats.scans) $('s-points').textContent = pointCount.toLocaleString(locale);
+  if (stats.submaps !== undefined) $('s-submaps').textContent = stats.submaps ? stats.submaps.toLocaleString(locale) : t('off');
+  if (stats.loops === null) $('s-loops').textContent = t('off');
+  else if (stats.loops) $('s-loops').textContent = stats.loops.n ? t('optimizations', stats.loops) : String(stats.loops.loops);
+}
+// Worker errors with a code are shown in the current language; others as they came.
+function renderError() {
+  if (!lastError) return;
+  $('error').style.display = 'block';
+  $('error').textContent = lastError.code ? t(lastError.code === 'params_invalid' ? 'params_invalid' : `err_${lastError.code}`, lastError.params || {}) : lastError.message;
+}
+function applyLanguage(lang) {
+  setLanguage(lang);
+  document.documentElement.lang = language();
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = t(el.dataset.i18n);
+  for (const el of document.querySelectorAll('[data-i18n-html]')) el.innerHTML = t(el.dataset.i18nHtml);
+  for (const code of Object.keys(LANGUAGES)) $(`lang-${code}`).setAttribute('aria-pressed', String(code === language()));
+  document.title = t('title');
+  $('pause').textContent = t(paused ? 'resume' : 'pause');
+  updateStart();
+  renderStats();
+  renderDoctor();
+  renderError();
+  renderSensorWhy();
+  if (phase === 'done') renderGeo();
+  renderQuality();
+  renderReport();
+  renderMapInfo();
+  if (phase === 'done') updateLanes();
+  try { localStorage.setItem('lidarslam-demo-lang', language()); } catch (e) { /* private mode */ }
+}
+for (const code of Object.keys(LANGUAGES)) $(`lang-${code}`).onclick = () => applyLanguage(code);
+for (const d of DATASETS) {
+  const option = new Option(t(d.label), d.id);
+  option.dataset.i18n = d.label;
+  option.hidden = !!d.optional;
+  $('dataset').add(option);
+  // The loop clip is built with the docs site (web/README.md); offer it when it is there.
+  if (d.optional) fetch(d.clip, { method: 'HEAD' }).then((r) => { option.hidden = !r.ok; }).catch(() => {});
+}
+const worker = new Worker('slam_worker.js');
+let paused = false;
+worker.onmessage = (event) => {
+  const m = event.data;
+  if (m.type === 'download') {
+    $('progress').max = m.total || 1; $('progress').value = m.received;
+  } else if (m.type === 'header') {
+    $('progress').max = m.nScans; $('progress').value = 0;
+  } else if (m.type === 'progress') {
+    // Thin what is drawn so the whole recording fits the point budget.
+    if (!keepEvery && m.scanPoints) keepEvery = Math.max(1, Math.ceil(m.scanPoints * m.nScans / MAX_POINTS));
+    if (!keepEvery) keepEvery = 1;
+    const firstFrame = poseCount;
+    addPoints(m.points, m.pointCounts, m.submapIds);
+    addPoses(m.poses, m.submapIds);
+    if (m.diagnostics) frameDiagnostics.set(m.diagnostics.subarray(0, Math.max(0, (poseCount - firstFrame) * 2)), firstFrame * 2);
+    if (m.warnings) odometryWarnings.push(...m.warnings);
+    $('progress').value = m.scan;
+    odometryRate = m.dataSeconds * 1000 / Math.max(m.computeMs, 1);
+    Object.assign(stats, { scans: `${m.scan} / ${m.nScans}`, time: m.dataSeconds });
+    updateSpeed();
+    renderStats();
+  } else if (m.type === 'gnss') {
+    gnssFixes.push(m.fix);
+  } else if (m.type === 'graph') {
+    applyGraph(m);
+  } else if (m.type === 'done') {
+    odometryDone = true;
+    if (m.backend && !backendDone) {
+      $('start').textContent = t('finishing_loops');
+      return;
+    }
+    finishRun();
+  } else {
+    onWorkerMessage(m);
+  }
+};
+// The backend worker (loop closure on): each frame's submap, new submaps, optimized graphs.
+let backendWorker = null;
+let odometryDone = false;
+let backendDone = false;
+let odometryRate = Infinity;
+let backendRate = Infinity;
+// The run's speed: data seconds per second of work of the slower of the two workers.
+function updateSpeed() {
+  const rate = Math.min(odometryRate, backendRate);
+  if (Number.isFinite(rate)) stats.speed = rate;
+}
+function onBackendMessage(event) {
+  const m = event.data;
+  if (m.type === 'frames') {
+    for (const s of m.newSubmaps) setCorrection(s.id, s.odometry, s.optimized);
+    if (m.newSubmaps.length) latestSubmap = m.newSubmaps[m.newSubmaps.length - 1].id;
+    for (let k = 0; k < m.submapIds.length; k++) assignFrame(m.first + k, m.submapIds[k]);
+    updateMarker();
+    trackGeometry.attributes.position.needsUpdate = true;
+    backendRate = (m.time - trackTimes[0]) * 1000 / Math.max(m.backendMs, 1);
+    stats.submaps = m.submaps;
+    updateSpeed();
+    renderStats();
+  } else if (m.type === 'graph') {
+    applyGraph(m);
+  } else if (m.type === 'quality') {
+    showQuality(m);
+  } else if (m.type === 'backend-done') {
+    backendDone = true;
+    if (odometryDone) finishRun();
+  } else if (m.type === 'error') {
+    onWorkerMessage(m);
+  }
+}
+function finishRun() {
+  buildReport();
+  setTimeout(updateLanes, 0);
+  fitView();
+  $('pause').disabled = true;
+  phase = 'done';
+  updateStart();
+  $('export').hidden = false;
+  renderGeo();
+  $('export').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function onWorkerMessage(m) {
+  if (m.type === 'inspecting') {
+    $('doctor').hidden = true;
+    $('error').style.display = 'none';
+    phase = 'inspecting';
+    $('start').disabled = true;
+    $('start').textContent = t('reading_bag');
+  } else if (m.type === 'unpack') {
+    $('progress').max = m.total || 1; $('progress').value = m.done;
+    $('start').textContent = t('unzipping', { done: (m.done / 1e6).toFixed(0), total: (m.total / 1e6).toFixed(0) });
+  } else if (m.type === 'doctor') {
+    showDoctor(m);
+  } else if (m.type === 'error') {
+    $('error').style.display = 'block';
+    lastError = m;
+    renderError();
+    if (phase === 'inspecting') phase = 'idle';
+    if (phase !== 'running') updateStart();
+  }
+}
+// ------------------------------------------------------------------ source: demo or rosbag2 ---
+let source = 'demo';
+let doctorReport = null;
+let lastDoctor = null;
+function selectTab(which) {
+  source = which;
+  $('tab-demo').setAttribute('aria-selected', String(which === 'demo'));
+  $('tab-bag').setAttribute('aria-selected', String(which === 'bag'));
+  $('pane-demo').hidden = which !== 'demo';
+  $('pane-bag').hidden = which !== 'bag';
+  $('credit-data').hidden = which !== 'demo';
+  updateStart();
+}
+// The four steps (the check only for a bag): numbers, and which is done / current.
+function updateSteps() {
+  const bag = source === 'bag';
+  $('step-check').hidden = !bag || !lastDoctor;
+  $('step-map-num').textContent = bag ? '3' : '2';
+  $('step-save-num').textContent = bag ? '4' : '3';
+  const state = (id, active, done) => {
+    $(id).classList.toggle('active', !!active);
+    $(id).classList.toggle('done', !!done);
+  };
+  const checked = bag && !!lastDoctor;
+  state('step-data', phase === 'idle' && !checked, checked || phase === 'running' || phase === 'done' || (!bag && phase !== 'idle'));
+  state('step-check', phase === 'idle' && checked, phase === 'running' || phase === 'done');
+  state('step-map', phase === 'running' || (phase === 'idle' && (!bag || (checked && doctorReport && doctorReport.status !== 'action_required'))), phase === 'done');
+  state('export', phase === 'done', false);
+}
+// The start card covers the view until the viewer picks data.
+let heroOpen = true;
+function closeHero() {
+  heroOpen = false;
+  document.body.classList.remove('hero-open');
+  $('hero').hidden = true;
+}
+$('hero-pick').onclick = () => { selectTab('bag'); $('bag-file').click(); };
+$('hero-demo').onclick = () => { selectTab('demo'); closeHero(); };
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.id === 'hero-folder') { e.preventDefault(); selectTab('bag'); $('bag-dir').click(); }
+});
+function updateStart() {
+  updateSteps();
+  if (phase === 'running' || phase === 'done') {
+    $('start').textContent = t(phase === 'running' ? 'running' : 'done');
+    return;
+  }
+  if (phase === 'inspecting') return;
+  const ready = source === 'demo' || (doctorReport && doctorReport.status !== 'action_required');
+  $('start').disabled = !ready;
+  $('start').textContent = source === 'demo' || ready ? t('start') :
+    doctorReport ? t('fix_bag_first') : t('choose_bag_first');
+}
+// ?source=bag opens on "Your rosbag2" (the docs home page embeds the page that way).
+if (new URLSearchParams(location.search).get('source') === 'bag') selectTab('bag');
+$('tab-demo').onclick = () => { selectTab('demo'); closeHero(); };
+$('tab-bag').onclick = () => { selectTab('bag'); closeHero(); };
+$('bag-pick').onclick = () => $('bag-file').click();
+$('bag-pick-dir').onclick = () => $('bag-dir').click();
+const inspectFiles = async (files) => {
+  if (!files.length || running()) return;
+  if (await isMapUpload(files)) {
+    openMap([...files]);
+    return;
+  }
+  doctorReport = null;
+  autoStarted = false;
+  sensorChosen = false;
+  closeHero();
+  worker.postMessage({ type: 'inspect', files: [...files] });
+};
+$('bag-file').onchange = (e) => inspectFiles(e.target.files);
+$('bag-dir').onchange = (e) => inspectFiles(e.target.files);
+
+// Drag and drop anywhere: files, or a bag folder (its entries are read recursively).
+async function droppedFiles(dataTransfer) {
+  const entries = [...dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.length) return [...dataTransfer.files];
+  const files = [];
+  const walk = async (entry) => {
+    if (entry.isFile) {
+      files.push(await new Promise((resolve, reject) => entry.file(resolve, reject)));
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) break;
+        for (const e of batch) await walk(e);
+      }
+    }
+  };
+  for (const e of entries) await walk(e);
+  return files;
+}
+let dragDepth = 0;
+const running = () => phase === 'running' || phase === 'done';
+window.addEventListener('dragenter', (e) => { e.preventDefault(); if (!running()) { dragDepth++; document.body.classList.add('dragging'); } });
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove('dragging');
+  if (running()) return;
+  selectTab('bag');
+  inspectFiles(await droppedFiles(e.dataTransfer));
+});
+$('dropzone').onclick = () => $('bag-file').click();
+
+// RKO-LIO parameters for an uploaded bag: the demo's, with the IMU acceleration unit detected
+// (m/s^2 or g), then the chosen sensor preset (sensor_presets.js, from lidarslam/param/); the
+// topics are the chosen ones and the frame is the LiDAR's (set on Start and by the doctor). The
+// JSON stays editable under Advanced; choosing another sensor rewrites it.
+let baseParams = null;
+let sensorChosen = false;
+let sensorGuess = { id: 'generic', reason: 'default' };
+for (const p of SensorPresets.PRESETS) {
+  const option = new Option(t(`sensor_${p.id}`), p.id);
+  option.dataset.i18n = `sensor_${p.id}`;
+  $('bag-sensor').add(option);
+}
+function applySensor(id) {
+  if (!baseParams) return;
+  $('bag-sensor').value = id;
+  const params = SensorPresets.paramsFor(id, baseParams);
+  const summary = doctorReport && doctorReport.summary;
+  const lidarFrame = summary && summary.lidarFrame;
+  if (lidarFrame) params.base_frame = lidarFrame;
+  // The sensor's own calibration from the bag (an Ouster driver's metadata) beats any preset.
+  if (summary && summary.extrinsics) {
+    params.extrinsic_lidar2base_quat_xyzw_xyz = summary.extrinsics.lidar;
+    params.extrinsic_imu2base_quat_xyzw_xyz = summary.extrinsics.imu;
+    params.base_frame = summary.extrinsics.base;
+  }
+  $('bag-params').value = JSON.stringify(params, null, 2);
+  renderSensorWhy();
+}
+function renderSensorWhy() {
+  const guessed = !sensorChosen && sensorGuess.reason !== 'default' && $('bag-sensor').value === sensorGuess.id;
+  $('bag-sensor-why').textContent = guessed ? t(`sensor_why_${sensorGuess.reason}`) : '';
+}
+$('bag-sensor').onchange = () => { sensorChosen = true; applySensor($('bag-sensor').value); };
+fetch('params.json').then((r) => r.json()).then((params) => {
+  params.imu_acceleration_unit = 'auto';
+  baseParams = params;
+  applySensor($('bag-sensor').value || 'generic');
+});
+
+function showDoctor(m) {
+  doctorReport = m.report;
+  lastDoctor = m;
+  if (phase === 'inspecting') phase = 'idle';
+  renderDoctor();
+  $('doctor').hidden = false;
+  const fill = (select, types, chosen) => {
+    select.replaceChildren();
+    for (const t of m.topics.filter((x) => types.includes(x.type))) {
+      select.add(new Option(`${t.name}${t.count !== undefined ? ` (${t.count})` : ''}`, t.id, false, chosen && chosen.id === t.id));
+    }
+    select.disabled = select.options.length < 2;
+  };
+  // LiDAR: PointCloud2, the Livox driver's CustomMsg or Velodyne packets (rosbag2_reader.js CLOUD_TYPES).
+  fill($('bag-lidar'), ['sensor_msgs/msg/PointCloud2', 'livox_ros_driver2/msg/CustomMsg', 'livox_ros_driver/msg/CustomMsg',
+    'velodyne_msgs/msg/VelodyneScan'], m.report.lidar);
+  fill($('bag-imu'), ['sensor_msgs/msg/Imu'], m.report.imu);
+  // Use about 5,000 points of each scan by default (the demo clips keep a similar number).
+  const perScan = m.report.summary && m.report.summary.pointsPerScan;
+  if (perScan) {
+    const keep = [1, 2, 4, 8].find((k) => perScan / k <= 6000) || 8;
+    $('bag-keep').value = String(keep);
+  }
+  // The sensor the doctor's summary points to (frame ids, fields), unless the user chose one;
+  // its preset sets the parameters, with the LiDAR's frame as the odometry's output frame.
+  sensorGuess = SensorPresets.guess(m.report.summary);
+  if (!sensorChosen) {
+    applySensor(sensorGuess.id);
+  } else {
+    const lidarFrame = m.report.summary && m.report.summary.lidarFrame;
+    try {
+      const params = JSON.parse($('bag-params').value);
+      if (lidarFrame) {
+        params.base_frame = lidarFrame;
+        $('bag-params').value = JSON.stringify(params, null, 2);
+      }
+    } catch (e) { /* left for the user to fix; Start reports it */ }
+  }
+  $('progress').value = 0;
+  updateStart();
+  if (m.report.status === 'ready' && $('bag-auto').checked && phase === 'idle' && !autoStarted) {
+    autoStarted = true;
+    $('start').click();
+  }
+}
+let autoStarted = false;
+
+// The doctor's findings in plain words in the current language; the technical text is folded.
+function renderDoctor() {
+  const m = lastDoctor;
+  if (!m) return;
+  $('doctor').hidden = false;
+  $('doctor-name').textContent = `${m.name} (${({ mcap: 'MCAP', ros1: 'ROS 1' })[m.format] || 'SQLite'})`;
+  const badge = $('doctor-badge');
+  badge.className = `badge ${m.report.status}`;
+  badge.textContent = t(`status_${m.report.status}`);
+  const list = $('doctor-findings');
+  list.replaceChildren();
+  for (const f of m.report.findings) {
+    const plain = doctorText(f);
+    const li = document.createElement('li');
+    li.className = f.status;
+    li.append(plain.text);
+    if (plain.next && f.status !== 'pass') {
+      const next = document.createElement('span');
+      next.className = 'next';
+      next.textContent = plain.next;
+      li.appendChild(next);
+    }
+    if (f.status !== 'pass') {
+      const tech = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = t('technical');
+      tech.append(summary, `${f.code}: ${f.message}${f.next ? ' ' + f.next : ''}`);
+      li.appendChild(tech);
+    } else {
+      li.title = `${f.code}: ${f.message}`;
+    }
+    list.appendChild(li);
+  }
+}
+const rediagnose = () => worker.postMessage({
+  type: 'diagnose', lidarId: Number($('bag-lidar').value), imuId: Number($('bag-imu').value) });
+$('bag-lidar').onchange = rediagnose;
+$('bag-imu').onchange = rediagnose;
+
+$('start').onclick = () => {
+  closeHero();
+  let start;
+  if (source === 'demo') {
+    const dataset = DATASETS.find((d) => d.id === $('dataset').value);
+    start = { type: 'start', clipUrl: dataset.clip, paramsUrl: 'params.json' };
+  } else {
+    let params;
+    try {
+      const values = JSON.parse($('bag-params').value);
+      const topicName = (select) => select.options[select.selectedIndex].text.replace(/ \(\d+\)$/, '');
+      values.lidar_topic = topicName($('bag-lidar'));
+      values.imu_topic = topicName($('bag-imu'));
+      params = JSON.stringify(values);
+    } catch (e) {
+      $('error').style.display = 'block';
+      lastError = { code: 'params_invalid', params: { error: e.message } };
+      renderError();
+      return;
+    }
+    start = {
+      type: 'start', source: 'bag', params, lidarId: doctorReport.lidar.id,
+      imuId: doctorReport.imu.id, keepEvery: Number($('bag-keep').value),
+      gnssId: doctorReport.gnss ? doctorReport.gnss.id : undefined,
+    };
+  }
+  for (const id of ['start', 'dataset', 'loops', 'tab-demo', 'tab-bag', 'bag-pick', 'bag-pick-dir', 'bag-lidar', 'bag-imu', 'bag-keep', 'bag-sensor']) $(id).disabled = true;
+  phase = 'running';
+  updateStart();
+  $('pause').disabled = false;
+  $('error').style.display = 'none';
+  $('doctor-details').open = false;
+  stats.loops = $('loops').checked ? { loops: 0, n: 0 } : null;
+  renderStats();
+  worker.postMessage({ type: 'speed', speed: Number($('speed').value) });
+  // Loop closure: the backend runs in a worker of its own, fed by the odometry worker.
+  if ($('loops').checked) {
+    const channel = new MessageChannel();
+    backendWorker = new Worker('backend_worker.js');
+    backendWorker.onmessage = onBackendMessage;
+    backendWorker.postMessage({ type: 'start', port: channel.port2, backendParamsUrl: 'backend_params.json' }, [channel.port2]);
+    worker.postMessage({ ...start, backendPort: channel.port1 }, [channel.port1]);
+  } else {
+    worker.postMessage(start);
+  }
+};
+
+// ----------------------------------------------------------------------------- map export ---
+for (const key of Object.keys(FORMATS)) {
+  const option = new Option(t(`fmt_${key}`), key);
+  option.dataset.i18n = `fmt_${key}`;
+  $('export-format').add(option);
+}
+$('export-format').onchange = () => {
+  $('export-voxel').disabled = !!FORMATS[$('export-format').value].trajectory;
+  updateLanes();
+};
+
+// ----------------------------------------------------------------------------- lane editor ---
+// The Autoware export's lanelet2 map: a lane along the trajectory (georef.js lanelet2Osm) with the
+// width, speed limit, lanelet length and the stretch of the path the user picks, previewed on the
+// map; an opened map's own lanelet2 map is kept (and shown) unless the user replaces it.
+const laneGroup = new THREE.Group();
+world.add(laneGroup);
+const laneMaterial = new THREE.LineBasicMaterial({ color: 0xf472b6 });
+function laneOptions() {
+  const num = (id, fallback) => (Number.isFinite(Number($(id).value)) && Number($(id).value) > 0 ? Number($(id).value) : fallback);
+  return {
+    laneWidth: num('lane-width', 3.5), speedLimit: num('lane-speed', 10), segmentLength: Math.round(num('lane-segment', 25)),
+    from: Number($('lane-from').value) / 100, to: Number($('lane-to').value) / 100,
+  };
+}
+const keptLanelet = () => !!(loadedMap && loadedMap.lanelet2 && !$('lane-replace').checked);
+function updateLanes() {
+  const autoware = $('export-format').value === 'autoware' && phase === 'done';
+  $('lane-panel').hidden = !autoware;
+  $('lane-kept').hidden = !(loadedMap && loadedMap.lanelet2);
+  $('lane-controls').hidden = keptLanelet();
+  laneGroup.clear();
+  if (!autoware) return;
+  let lines = [];
+  if (keptLanelet()) {
+    const georef = loadedMap.origin ? { ...loadedMap.origin } : null;
+    lines = lanelet2Lines(loadedMap.lanelet2, georef);
+  } else {
+    const lane = lanelet2Osm(trackPath(null), null, laneOptions());
+    lines = lane.xml ? [lane.left, lane.right] : [];
+    const length = lane.left.length > 1 ? lane.left.length - 1 : 0;
+    $('lane-summary').textContent = lane.xml ? t('lanes_summary', { m: length, n: lane.lanelets }) : t('lanes_none');
+  }
+  if (!$('lane-show').checked) return;
+  for (const line of lines) {
+    const g = new THREE.BufferGeometry().setFromPoints(line.map((p) => new THREE.Vector3(p[0], p[1], p[2] + 0.3)));
+    laneGroup.add(new THREE.Line(g, laneMaterial));
+  }
+}
+for (const id of ['lane-width', 'lane-speed', 'lane-segment', 'lane-from', 'lane-to', 'lane-show', 'lane-replace']) {
+  $(id).addEventListener('input', updateLanes);
+}
+// ------------------------------------------------------------------------------- run report ---
+// What may have gone wrong while mapping (run_diagnostics.js: data gaps, position jumps, stretches
+// where the scans could not tell how far the sensor moved, dropped scans), and how much drift the
+// loop closures corrected; each issue is marked on the map and the list item flies the view there.
+const frameDiagnostics = new Float64Array(MAX_POSES * 2);
+const odometryWarnings = [];
+let runIssues = null;
+let maxLoopCorrection = 0;
+const reportMarkers = new THREE.Group();
+world.add(reportMarkers);
+function computeReport() {
+  const n = poseCount;
+  const positions = new Float64Array(n * 3);
+  const quaternions = new Float64Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    positions.set(rawTrack.subarray(i * 7, i * 7 + 3), i * 3);
+    quaternions.set(rawTrack.subarray(i * 7 + 3, i * 7 + 7), i * 4);
+  }
+  return RunDiagnostics.analyze({ times: trackTimes.subarray(0, n), positions, quaternions,
+    diagnostics: frameDiagnostics.subarray(0, n * 2), warnings: odometryWarnings });
+}
+function buildReport() {
+  runIssues = computeReport();
+  reportMarkers.clear();
+  {
+    for (const issue of runIssues) {
+      const marker = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 12),
+        new THREE.MeshBasicMaterial({ color: issue.kind === 'dropped' ? 0xfbbf24 : 0xf87171, transparent: true, opacity: 0.85, depthTest: false }));
+      const f = Math.min(issue.frame, poseCount - 1);
+      marker.position.set(trackPositions[f * 3], trackPositions[f * 3 + 1], trackPositions[f * 3 + 2] + 1.5);
+      marker.renderOrder = 2;
+      reportMarkers.add(marker);
+    }
+  }
+  renderReport();
+}
+function renderReport() {
+  if (!runIssues) return;
+  $('report').hidden = false;
+  const t0 = trackTimes[0];
+  const sec = (t) => (t - t0).toFixed(1);
+  $('report-badge').className = `badge ${runIssues.length ? 'ready_with_warnings' : 'ready'}`;
+  $('report-badge').textContent = t(runIssues.length ? 'report_issues' : 'report_clean', { n: runIssues.length });
+  const items = runIssues.map((issue, k) => {
+    const li = document.createElement('li');
+    li.className = 'warn issue';
+    const text = t(`issue_${issue.kind}`, {
+      t: sec(issue.start), s: (issue.end - issue.start).toFixed(1), m: (issue.params.metres || 0).toFixed(1),
+      deg: (issue.params.degrees || 0).toFixed(0), n: issue.params.count || 0,
+    });
+    li.append(text);
+    const next = document.createElement('span');
+    next.className = 'next';
+    next.textContent = t(`issue_${issue.kind}_next`);
+    li.appendChild(next);
+    li.title = t('report_show');
+    li.onclick = () => focusFrame(issue.frame, reportMarkers.children[k]);
+    return li;
+  });
+  if (!runIssues.length) {
+    const li = document.createElement('li');
+    li.className = 'pass';
+    li.textContent = t('report_none');
+    items.push(li);
+  }
+  if (loopCount > 0) {
+    const li = document.createElement('li');
+    li.className = 'pass';
+    li.textContent = t('report_loops', { n: loopCount, m: maxLoopCorrection.toFixed(2) });
+    items.push(li);
+  }
+  $('report-list').replaceChildren(...items);
+}
+// Fly the view to a frame of the trajectory, from above at an angle.
+function focusFrame(frame, marker) {
+  const f = Math.min(frame, poseCount - 1);
+  world.updateMatrixWorld();
+  const target = new THREE.Vector3(trackPositions[f * 3], trackPositions[f * 3 + 1], trackPositions[f * 3 + 2]).applyMatrix4(world.matrixWorld);
+  $('follow').checked = false;
+  controls.target.copy(target);
+  camera.position.set(target.x - 12, target.y - 20, target.z + 25);
+  controls.update();
+  if (marker) {
+    marker.scale.setScalar(2.5);
+    setTimeout(() => marker.scale.setScalar(1), 900);
+  }
+}
+
+// --------------------------------------------------------------------------- result report ---
+// One HTML page to hand to someone else (report.js): the map from above, the quality check, the run
+// report with a close-up of each place, the sensor and settings, the GNSS origin, the Autoware
+// lanes. The images are rendered from above with the page's own renderer.
+function captureTop(cx, cy, cz, halfW, halfH, width = 1200) {
+  const height = Math.max(200, Math.round(width * halfH / halfW));
+  const ortho = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, 0.1, 10000);
+  ortho.up.set(0, 1, 0);
+  ortho.position.set(cx, cy, cz + 2000);
+  ortho.lookAt(cx, cy, cz);
+  const size = renderer.getSize(new THREE.Vector2());
+  const ratio = renderer.getPixelRatio();
+  // Height colours, as the report's caption says, and the run report's markers large enough to see.
+  const hidden = [grid, marker, qualityCloud].filter((o) => o && o.visible);
+  hidden.forEach((o) => { o.visible = false; });
+  const cloudShown = cloudPoints.visible;
+  cloudPoints.visible = true;
+  const markerScale = Math.max(1, halfW / 15);
+  reportMarkers.children.forEach((m) => m.scale.setScalar(markerScale));
+  const fog = scene.fog;
+  scene.fog = null;
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height, false);
+  renderer.render(scene, ortho);
+  const url = renderer.domElement.toDataURL('image/jpeg', 0.85);
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(size.x, size.y, false);
+  scene.fog = fog;
+  hidden.forEach((o) => { o.visible = true; });
+  cloudPoints.visible = cloudShown;
+  reportMarkers.children.forEach((m) => m.scale.setScalar(1));
+  return url;
+}
+function worldPoint(frame) {
+  world.updateMatrixWorld();
+  const f = Math.min(frame, poseCount - 1);
+  return new THREE.Vector3(trackPositions[f * 3], trackPositions[f * 3 + 1], trackPositions[f * 3 + 2]).applyMatrix4(world.matrixWorld);
+}
+function reportData() {
+  cloudGeometry.computeBoundingBox();
+  world.updateMatrixWorld();
+  let overview = null;
+  if (cloudGeometry.boundingBox && !cloudGeometry.boundingBox.isEmpty()) {
+    const box = cloudGeometry.boundingBox.clone().applyMatrix4(world.matrixWorld);
+    const c = box.getCenter(new THREE.Vector3());
+    const sz = box.getSize(new THREE.Vector3());
+    overview = captureTop(c.x, c.y, c.z, Math.max(sz.x, sz.y * 4 / 3) / 2 * 1.05, Math.max(sz.y, sz.x * 3 / 4) / 2 * 1.05);
+  }
+  const t0 = poseCount ? trackTimes[0] : 0;
+  const issues = (runIssues || []).slice(0, 8).map((issue) => {
+    const p = poseCount ? worldPoint(issue.frame) : null;
+    return {
+      text: t(`issue_${issue.kind}`, { t: (issue.start - t0).toFixed(1), s: (issue.end - issue.start).toFixed(1),
+        m: (issue.params.metres || 0).toFixed(1), deg: (issue.params.degrees || 0).toFixed(0), n: issue.params.count || 0 }),
+      next: t(`issue_${issue.kind}_next`),
+      image: p ? captureTop(p.x, p.y, p.z, 30, 22.5, 640) : null,
+    };
+  });
+  let settings = {};
+  try { settings = source === 'bag' && !loadedMap ? JSON.parse($('bag-params').value) : {}; } catch (e) { settings = {}; }
+  const sourceInfo = loadedMap ? { name: t('rep_opened_map', { n: loadedMap.files }) } :
+    source === 'demo' ? { name: t(DATASETS.find((d) => d.id === $('dataset').value).label) } :
+    lastDoctor ? { name: lastDoctor.name, topics: [settings.lidar_topic, settings.imu_topic].filter(Boolean).join(', ') } : null;
+  const g = georef();
+  let autoware = null;
+  if (poseCount > 1 && !keptLanelet()) {
+    const o = laneOptions();
+    autoware = { lanes: lanelet2Osm(trackPath(null), null, o).lanelets, width: o.laneWidth, speed: o.speedLimit };
+  }
+  return {
+    title: t('rep_title'),
+    created: new Date().toLocaleString(language() === 'ja' ? 'ja-JP' : 'en-US'),
+    source: sourceInfo,
+    sensor: source === 'bag' && !loadedMap ? $('bag-sensor').options[$('bag-sensor').selectedIndex].text : (loadedMap ? '–' : 'Livox MID-360'),
+    settings,
+    stats: {
+      scans: stats.scans, seconds: stats.time, distance, points: pointCount,
+      loops: stats.loops ? loopCount : null, drift: maxLoopCorrection,
+    },
+    quality: qualityReport ? { verdict: qualityVerdict(qualityReport), lines: [...$('quality-lines').querySelectorAll('li')].map((li) => li.textContent) } : null,
+    issues, overview, origin: g && g.valid ? g.origin : null, autoware,
+  };
+}
+$('report-save').onclick = () => {
+  const html = buildReportHtml(reportData(), t, language());
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: 'lidarslam_report.html' });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+};
+
+// ------------------------------------------------------------------------------ map quality ---
+// graph_based_slam's map-quality metrics (map_quality_report, web/map_quality_web.cpp) on the map
+// as drawn, downsampled to 0.1 m as scripts/run_map_quality_check.sh does, in the backend worker.
+// The verdict uses the indoor_construction profile (configs/map_quality_profiles/), the blocking
+// one; the map can be coloured by the thickness of the flat patch each point lies on.
+const QUALITY_PROFILE = {
+  name: 'indoor_construction', thickness_rms_mean_max_m: 0.085, thickness_rms_p95_max_m: 0.15,
+  planar_coverage_min: 0.30, mean_map_entropy_max_nats: -0.80, mme_valid_fraction_min: 0.90,
+};
+let qualityYaml = '';
+let qualityReport = null;
+let qualityCloud = null;
+function qualityWorker() {
+  if (!backendWorker) {
+    backendWorker = new Worker('backend_worker.js');
+    backendWorker.onmessage = onBackendMessage;
+  }
+  return backendWorker;
+}
+$('quality-run').onclick = () => {
+  if (!pointCount) return;
+  $('quality-run').disabled = true;
+  $('quality-run').textContent = t('quality_running');
+  const points = positions.slice(0, pointCount * 3);
+  qualityWorker().postMessage({ type: 'quality', points, downsample: 0.1 }, [points.buffer]);
+};
+function parseQualityYaml(yaml) {
+  const num = (key) => Number((new RegExp(`${key}: ([-\\d.]+)`)).exec(yaml)[1]);
+  return {
+    mme: num('value_nats'), validFraction: num('valid_fraction'), meaningful: /meaningful: true/.test(yaml),
+    thicknessMean: num('thickness_rms_mean_m'), thicknessP95: num('thickness_rms_p95_m'),
+    coverage: num('planar_coverage'), points: num('evaluated_points'),
+  };
+}
+// The verdict: ready (meets the profile), ready_with_warnings (flat surfaces are thin but another
+// row fails, or too few flat surfaces to judge) or action_required (flat surfaces are blurred).
+function qualityVerdict(r) {
+  const p = QUALITY_PROFILE;
+  if (!r.meaningful) return 'ready_with_warnings';
+  if (r.thicknessMean > p.thickness_rms_mean_max_m) return 'action_required';
+  const pass = r.thicknessP95 <= p.thickness_rms_p95_max_m && r.coverage >= p.planar_coverage_min &&
+    r.mme <= p.mean_map_entropy_max_nats && r.validFraction >= p.mme_valid_fraction_min;
+  return pass ? 'ready' : 'ready_with_warnings';
+}
+const QUALITY_RAMP = [[0, 0x34d399], [0.04, 0xfde047], [0.085, 0xfb923c], [0.15, 0xef4444]].map(([at, hex]) => [at, new THREE.Color(hex)]);
+const NOT_FLAT = new THREE.Color(0x475569);
+function qualityColor(v, out, i) {
+  if (v < 0) { out[i] = NOT_FLAT.r; out[i + 1] = NOT_FLAT.g; out[i + 2] = NOT_FLAT.b; return; }
+  let k = 1;
+  while (k < QUALITY_RAMP.length - 1 && v > QUALITY_RAMP[k][0]) k++;
+  const [a0, c0] = QUALITY_RAMP[k - 1];
+  const [a1, c1] = QUALITY_RAMP[k];
+  rampColor.copy(c0).lerp(c1, Math.min(1, Math.max(0, (v - a0) / (a1 - a0))));
+  out[i] = rampColor.r; out[i + 1] = rampColor.g; out[i + 2] = rampColor.b;
+}
+function showQuality(m) {
+  qualityYaml = m.yaml;
+  qualityReport = parseQualityYaml(m.yaml);
+  const colors = new Float32Array(m.values.length * 3);
+  for (let i = 0; i < m.values.length; i++) qualityColor(m.values[i], colors, i * 3);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(m.points, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (qualityCloud) world.remove(qualityCloud);
+  qualityCloud = new THREE.Points(geometry, new THREE.PointsMaterial({ size: 0.14, vertexColors: true }));
+  world.add(qualityCloud);
+  $('quality-run').disabled = false;
+  $('quality-summary').hidden = false;
+  $('quality-color').checked = true;
+  applyQualityColor();
+  renderQuality();
+}
+function applyQualityColor() {
+  const on = $('quality-color').checked && !!qualityCloud;
+  if (qualityCloud) qualityCloud.visible = on;
+  cloudPoints.visible = !on;
+  $('quality-legend').hidden = !on;
+}
+$('quality-color').onchange = applyQualityColor;
+function renderQuality() {
+  const r = qualityReport;
+  $('quality-run').textContent = t(r ? 'quality_again' : 'quality_run');
+  if (!r) return;
+  const verdict = qualityVerdict(r);
+  $('quality-badge').hidden = false;
+  $('quality-badge').className = `badge ${verdict}`;
+  $('quality-badge').textContent = t(`quality_${verdict}`);
+  const p = QUALITY_PROFILE;
+  const lines = [];
+  if (r.meaningful) {
+    lines.push([r.thicknessMean <= p.thickness_rms_mean_max_m && r.thicknessP95 <= p.thickness_rms_p95_max_m ? 'pass' : r.thicknessMean <= p.thickness_rms_mean_max_m ? 'warn' : 'fail',
+      t('quality_thickness', { cm: (r.thicknessMean * 100).toFixed(1), p95: (r.thicknessP95 * 100).toFixed(1) })]);
+  } else {
+    lines.push(['warn', t('quality_not_meaningful')]);
+  }
+  lines.push([r.coverage >= p.planar_coverage_min ? 'pass' : 'warn', t('quality_coverage', { pct: (r.coverage * 100).toFixed(0) })]);
+  lines.push([r.mme <= p.mean_map_entropy_max_nats ? 'pass' : 'warn', t('quality_entropy', { mme: r.mme.toFixed(2) })]);
+  $('quality-lines').replaceChildren(...lines.map(([cls, text]) => {
+    const li = document.createElement('li');
+    li.className = cls;
+    li.textContent = text;
+    return li;
+  }));
+  $('quality-lines').append(Object.assign(document.createElement('span'), { className: 'next', textContent: t('quality_profile', { n: r.points.toLocaleString(language() === 'ja' ? 'ja-JP' : 'en-US') }) }));
+}
+$('quality-yaml').onclick = (e) => {
+  e.preventDefault();
+  if (!qualityYaml) return;
+  const url = URL.createObjectURL(new Blob([qualityYaml], { type: 'text/yaml' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: 'map_quality_report.yaml' });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+};
+
+// ------------------------------------------------------------------------ opening a saved map ---
+// A map made earlier or elsewhere (map_import.js: PCD / PLY / LAS, a TUM trajectory, an Autoware
+// map folder or zip): drawn like a finished run, so the quality check, the OpenStreetMap view (with
+// a LocalCartesian map_projector_info.yaml) and the exports work on it.
+let loadedMap = null;
+async function openMap(files) {
+  closeHero();
+  selectTab('bag');
+  phase = 'inspecting';
+  $('start').disabled = true;
+  $('start').textContent = t('opening_map');
+  $('error').style.display = 'none';
+  let r;
+  try {
+    r = await openMapFiles(files);
+  } catch (e) {
+    r = { points: new Float32Array(0), skipped: [{ reason: e.message }] };
+  }
+  if (!r.points.length) {
+    phase = 'idle';
+    updateStart();
+    $('error').style.display = 'block';
+    const laz = r.skipped.some((s) => s.reason === 'laz');
+    lastError = { code: laz ? 'map_laz' : 'map_empty', params: { error: r.skipped.map((s) => `${s.name || ''} ${s.reason}`).join('; ') } };
+    renderError();
+    return;
+  }
+  const n = r.points.length / 3;
+  const stride = Math.ceil(n / MAX_POINTS);
+  for (let i = 0; i < n && pointCount < MAX_POINTS; i += stride) {
+    rawPositions.set(r.points.subarray(i * 3, i * 3 + 3), pointCount * 3);
+    positions.set(r.points.subarray(i * 3, i * 3 + 3), pointCount * 3);
+    pointSubmap[pointCount] = -1;
+    heightColor(r.points[i * 3 + 2], colors, pointCount * 3);
+    pointCount += 1;
+  }
+  markDirty(0, pointCount);
+  cloudGeometry.setDrawRange(0, pointCount);
+  if (r.trajectory) {
+    const m = Math.min(r.trajectory.times.length, MAX_POSES);
+    for (let i = 0; i < m; i++) {
+      const p = r.trajectory.positions.subarray(i * 3, i * 3 + 3);
+      rawTrack.set([p[0], p[1], p[2], 0, 0, 0, 1], i * 7);
+      trackTimes[i] = r.trajectory.times[i];
+      trackSubmap[i] = -1;
+      if (i) distance += Math.hypot(p[0] - rawTrack[i * 7 - 7], p[1] - rawTrack[i * 7 - 6], p[2] - rawTrack[i * 7 - 5]);
+      placeTrackPoint(i);
+    }
+    poseCount = m;
+    trackGeometry.attributes.position.needsUpdate = true;
+    trackGeometry.setDrawRange(0, poseCount);
+  }
+  loadedMap = { origin: r.origin, lanelet2: r.lanelet2, files: r.sources.length, total: n, stride };
+  Object.assign(stats, { scans: '–' });
+  renderStats();
+  $('map-info').hidden = false;
+  renderMapInfo();
+  phase = 'done';
+  updateStart();
+  $('export').hidden = false;
+  renderGeo();
+  updateLanes();
+  fitView();
+}
+function renderMapInfo() {
+  if (!loadedMap) return;
+  const locale = language() === 'ja' ? 'ja-JP' : 'en-US';
+  $('map-info').textContent = t('map_opened', { n: loadedMap.total.toLocaleString(locale), files: loadedMap.files }) +
+    (loadedMap.stride > 1 ? ' ' + t('map_thinned', { k: loadedMap.stride }) : '') +
+    (loadedMap.lanelet2 ? ' ' + t('map_has_lanelet') : '');
+}
+
+// GNSS: the bag's NavSatFix messages. When the trajectory fits them (georef.js, as graph_based_slam
+// aligns to GNSS), every saved file is in the east-north frame of the first fix, and the Autoware
+// map gets that origin; otherwise the map keeps the odometry's frame and a local projector.
+const gnssFixes = [];
+let geoCache = null;
+function georef() {
+  if (loadedMap && loadedMap.origin) {  // an opened map already in its LocalCartesian frame
+    return { valid: true, fromFile: true, yaw: 0, tx: 0, ty: 0, origin: loadedMap.origin, rms: 0, pairs: 0 };
+  }
+  if (!gnssFixes.length || phase !== 'done') return null;
+  if (!geoCache) geoCache = alignToGnss(gnssFixes, trackTimes, trackPositions, poseCount);
+  return geoCache;
+}
+function renderGeo() {
+  const g = georef();
+  $('export-geo').hidden = !g;
+  $('osm-row').hidden = !(g && g.valid);
+  if (!g) return;
+  $('export-geo').textContent = g.fromFile ? t('geo_from_file', { lat: g.origin.latitude.toFixed(6), lon: g.origin.longitude.toFixed(6) }) : g.valid ?
+    t('geo_placed', { lat: g.origin.latitude.toFixed(6), lon: g.origin.longitude.toFixed(6), rms: g.rms.toFixed(2), n: g.pairs }) :
+    t(`geo_${g.reason}`);
+}
+// OpenStreetMap under the map (opt-in: the tiles come from openstreetmap.org): the map is moved
+// into the GNSS east-north frame and the tiles covering it are laid at its ground height.
+let osmGroup = null;
+function showOnOsm(on) {
+  const g = georef();
+  if (!g || !g.valid) return;
+  world.rotation.z = on ? g.yaw : 0;
+  world.position.set(on ? g.tx : 0, on ? g.ty : 0, 0);
+  grid.visible = !on;
+  $('osm-credit').hidden = !on;
+  document.body.classList.toggle('osm-on', on);
+  if (on && !osmGroup) osmGroup = buildOsmGround(g);
+  if (osmGroup) osmGroup.visible = on;
+  fitView();
+}
+function buildOsmGround(g) {
+  // The map's east-north extent and its ground height (the 3rd percentile of the point heights).
+  const placed = transformPoints(trackPositions.subarray(0, poseCount * 3), g);
+  let minE = Infinity, maxE = -Infinity, minN = Infinity, maxN = -Infinity;
+  const step = Math.max(1, Math.floor(pointCount / 200000));
+  const heights = [];
+  const c = Math.cos(g.yaw), sn = Math.sin(g.yaw);
+  for (let i = 0; i < pointCount; i += step) {
+    const x = positions[i * 3], y = positions[i * 3 + 1];
+    const e = c * x - sn * y + g.tx, n = sn * x + c * y + g.ty;
+    minE = Math.min(minE, e); maxE = Math.max(maxE, e); minN = Math.min(minN, n); maxN = Math.max(maxN, n);
+    heights.push(positions[i * 3 + 2]);
+  }
+  for (let i = 0; i < placed.length; i += 3) {
+    minE = Math.min(minE, placed[i]); maxE = Math.max(maxE, placed[i]);
+    minN = Math.min(minN, placed[i + 1]); maxN = Math.max(maxN, placed[i + 1]);
+  }
+  heights.sort((a, b) => a - b);
+  const ground = heights.length ? heights[Math.floor(heights.length * 0.03)] - 0.05 : 0;
+  const group = new THREE.Group();
+  const loader = new THREE.TextureLoader();
+  loader.setCrossOrigin('anonymous');
+  for (const tile of tilesForBounds(g.origin, { minE, maxE, minN, maxN })) {
+    const texture = loader.load(tile.url);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(tile.east - tile.west, tile.north - tile.south),
+      new THREE.MeshBasicMaterial({ map: texture, color: 0xaab2c0, depthWrite: false, fog: false }));
+    plane.position.set((tile.west + tile.east) / 2, (tile.south + tile.north) / 2, ground);
+    plane.renderOrder = -1;
+    group.add(plane);
+  }
+  scene.add(group);
+  return group;
+}
+$('osm-show').onchange = () => showOnOsm($('osm-show').checked);
+
+// The trajectory as a path [[x, y, z], ...], in the saved frame.
+function trackPath(g) {
+  const p = g && g.valid ? transformPoints(trackPositions.subarray(0, poseCount * 3), g) : trackPositions.subarray(0, poseCount * 3);
+  const out = [];
+  for (let i = 0; i < poseCount; i++) out.push([p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]);
+  return out;
+}
+$('export-save').onclick = () => {
+  const key = $('export-format').value;
+  const format = FORMATS[key];
+  const geo = georef();
+  const placed = geo && geo.valid ? geo : null;
+  let bytes;
+  if (format.trajectory) {
+    // The trajectory as drawn: every odometry pose moved by its submap's correction.
+    const poses = new Float64Array(poseCount * 7);
+    for (let i = 0; i < poseCount; i++) {
+      poses.set(trackPositions.subarray(i * 3, i * 3 + 3), i * 7);
+      const q = new THREE.Quaternion(rawTrack[i * 7 + 3], rawTrack[i * 7 + 4], rawTrack[i * 7 + 5], rawTrack[i * 7 + 6]);
+      const s = trackSubmap[i];
+      if (s >= 0) {
+        const c = corrections.subarray(s * 12, s * 12 + 12);
+        q.premultiply(new THREE.Quaternion().setFromRotationMatrix(
+          new THREE.Matrix4().set(c[0], c[1], c[2], 0, c[4], c[5], c[6], 0, c[8], c[9], c[10], 0, 0, 0, 0, 1)));
+      }
+      if (placed) q.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), placed.yaw));
+      poses.set([q.x, q.y, q.z, q.w], i * 7 + 3);
+    }
+    if (placed) {
+      const moved = transformPoints(trackPositions.subarray(0, poseCount * 3), placed);
+      for (let i = 0; i < poseCount; i++) poses.set(moved.subarray(i * 3, i * 3 + 3), i * 7);
+    }
+    bytes = encodeTum(trackTimes.subarray(0, poseCount), poses);
+  } else {
+    const drawn = positions.subarray(0, pointCount * 3);
+    const points = voxelDownsample(placed ? transformPoints(drawn, placed) : drawn, Number($('export-voxel').value));
+    const n = (points.length / 3).toLocaleString(language() === 'ja' ? 'ja-JP' : 'en-US');
+    try {
+      if (key === 'autoware') {
+        // An opened map's own lanelet2 map is kept; otherwise one along the trajectory, as edited.
+        const lanelet = keptLanelet() ? { xml: loadedMap.lanelet2, kept: true } :
+          lanelet2Osm(trackPath(placed), placed ? placed.origin : null, laneOptions());
+        const files = autowareMapFiles(points, 20.0, {
+          projectorInfo: projectorInfoYaml(placed ? placed.origin : null), lanelet2: lanelet.xml,
+        });
+        bytes = zipFiles(files, 'lidarslam_autoware_map');
+        const tiles = files.filter((f) => /^pointcloud_map\/.*\.pcd$/.test(f.name)).length;
+        $('export-note').textContent = t('autoware_note', { n, tiles }) +
+          (lanelet.kept ? ' ' + t('lanelet_kept_note') : lanelet.xml ? ' ' + t('lanelet_note', { lanelets: lanelet.lanelets }) : '');
+      } else {
+        bytes = format.encode(points);
+        $('export-note').textContent = t('points_saved', { n });
+      }
+    } catch (e) {
+      $('export-note').textContent = e.message;
+      return;
+    }
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `lidarslam_${format.trajectory ? 'trajectory' : key === 'autoware' ? 'autoware_map' : 'map'}.${format.extension}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+};
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = t(paused ? 'resume' : 'pause');
+  worker.postMessage({ type: 'pause', paused });
+};
+$('speed').onchange = () => worker.postMessage({ type: 'speed', speed: Number($('speed').value) });
+
+// Frames the whole map from above at an angle once the run ends.
+function fitView() {
+  cloudGeometry.computeBoundingBox();
+  if (!cloudGeometry.boundingBox || cloudGeometry.boundingBox.isEmpty()) return;
+  world.updateMatrixWorld();
+  const box = cloudGeometry.boundingBox.clone().applyMatrix4(world.matrixWorld);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const radius = Math.max(size.x, size.y) * 0.75;
+  $('follow').checked = false;
+  controls.target.copy(center);
+  camera.position.set(center.x - radius * 0.35, center.y - radius * 0.6, center.z + radius);
+  controls.update();
+}
+
+function resize() {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+const offset = new THREE.Vector3();
+const markerWorld = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  if ($('follow').checked && marker.visible) {
+    offset.copy(camera.position).sub(controls.target);
+    controls.target.lerp(marker.getWorldPosition(markerWorld), 0.1);
+    camera.position.copy(controls.target).add(offset);
+  }
+  controls.update();
+  uploadDirty();
+  renderer.render(scene, camera);
+});
+
+// English unless ?lang=ja or the viewer chose Japanese before.
+{
+  let saved = null;
+  try { saved = localStorage.getItem('lidarslam-demo-lang'); } catch (e) { /* private mode */ }
+  applyLanguage(new URLSearchParams(location.search).get('lang') || saved || 'en');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+# graph_based_slam parameters for Portal (Helios-32 + front-left IMU).
+graph_based_slam:
+  ros__parameters:
+    registration_method: "SMALL_GICP"
+    gicp_max_correspondence_distance: 0.5
+    gicp_transformation_epsilon: 0.0001
+    submap_distance_threshold: 0.8
+    range_of_searching_loop_closure: 15.0
+    distance_loop_closure: 45.0
+    loop_search_query_stride: 1
+    cloud_subscriber_qos_reliable: true
+    odom_cloud_sync_use_exact_time: true
+    odom_cloud_sync_queue_size: 256
+    map_leaf_size: 0.1
+    ndt_num_threads: 1
+    debug_flag: false
+    ndt_resolution: 2.0
+    adjacent_edge_info_auto_scale_split_trans_rot: true
+    adjacent_edge_info_weight_trans: 10000.0
+    adjacent_edge_info_weight_rot: 1000000.0
+    loop_max_drift_ratio: 0.02
+    loop_max_drift_offset_m: 0.5
+    loop_edge_info_constant_trans: 200.0
+    loop_edge_info_constant_rot: 100000.0

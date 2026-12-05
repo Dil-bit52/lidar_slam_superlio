@@ -1,0 +1,74 @@
+/**:
+  ros__parameters:
+    use_sim_time: false
+    lio.ros.map_frame: "map"
+    lio.ros.odom_frame: "odom"
+    lio.ros.body_frame: "base_link"
+    lio.ros.lidar_frame: "velodyne"
+    lio.ros.lidar_topic: "/nclt/points"
+    lio.ros.imu_topic: "/nclt/imu"
+    lio.ros.lidar_reliable: false
+    lio.ros.publish_tf: false
+    lio.ros.output_queue_depth: 128
+
+    lio.map.save_map: false
+    lio.map.if_filter: true
+    lio.map.save_map_dir: "map_nclt"
+    lio.map.map_name: "nclt.pcd"
+    lio.map.ds_size: 0.2
+    lio.map.save_interval: 500
+
+    # NCLT PointCloud2 layout: x(f32), y(f32), z(f32), intensity(f32), t(u32, ns relative to header).
+    lio.sensor.lidar_type: 8
+    # Unified base-frame range filter matching rko_lio_nclt.yaml (min_range = 1.0 m, max_range = 80.0 m).
+    lio.sensor.blind: 0.2
+    lio.output.blind: 0.2
+    lio.sensor.base_blind: 1.0
+    lio.sensor.maxrange: 80.0
+    lio.sensor.filter_rate: 1
+    lio.sensor.voxel_fliter_size: 0.3
+    lio.sensor.gravity_norm: 9.81
+    lio.sensor.imu_type: 1
+    lio.sensor.imu_na: 0.05
+    lio.sensor.imu_ng: 0.01
+    lio.sensor.imu_nba: 0.0001
+    lio.sensor.imu_nbg: 0.0001
+
+    # Moving-start initialization for NCLT 50 Hz IMU + 10 Hz Velodyne HDL-32E.
+    lio.init.min_imu_count: 5
+    lio.init.map_init_frames: 4
+    lio.init.moving_start_enable: true
+    lio.init.moving_start_max_gyro_rad_s: 0.02
+    lio.init.moving_start_max_gyro_std_rad_s: 0.02
+    lio.init.moving_start_max_acc_std: 0.15
+    lio.init.moving_start_vel_std: 2.0
+
+    # Velodyne -> IMU transform T_I_L = inv(T_B_I) * T_B_L (translation, then column-major rotation).
+    lio.extrinsic.lidar_imu: [0.112, 0.176, -0.247,
+                              -0.012269144492, -0.999920531721, -0.002897988138,
+                               0.999825043040, -0.012308793181,  0.014084634196,
+                              -0.014119185651, -0.002724674703,  0.999896607027]
+    # IMU in base_link (T_B_I): [-0.11, 0.18, 0.71], roll=180 deg (Z-down IMU -> Z-up base_link).
+    lio.extrinsic.odom_robo: [-0.11, 0.18, 0.71,
+                              180.0, 0.0, 0.0]
+
+    lio.hash_map.hash_capacity: 2000000
+    lio.hash_map.vox_resolution: 0.5
+    lio.kf.kf_type: 0
+    lio.kf.kf_max_iterations: 4
+    lio.kf.kf_align_gravity: true
+    lio.kf.kf_quit_eps: 0.001
+
+    lio.output.robot: false
+    lio.output.publish_robot_odometry: false
+    lio.output.plan_env_world: false
+    lio.output.plan_env_body: false
+    lio.output.planner: false
+    lio.output.ml_map: false
+    lio.output.map: false
+    lio.output.dense: false
+    lio.output.pub_step: 1
+    lio.output.deskewed_scan_topic: "/super_lio/deskewed_scan"
+    lio.output.deskewed_scan_source: "localization"
+    lio.runtime.tbb_threads: 1
+    lio.eva.timer: false
